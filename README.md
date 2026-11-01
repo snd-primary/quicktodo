@@ -29,6 +29,28 @@
 アプリの終了はトレイメニューの「終了」からのみ行う。
 ウィンドウがフォーカスを失うと自動で隠れる (定数で OFF にできる)。
 
+## ダウンロード
+
+ビルド済みの成果物は [Releases](https://github.com/snd-primary/quicktodo/releases) から取得できる。
+
+- macOS (Apple Silicon): `quicktodo_<ver>_aarch64.dmg`
+- macOS (Intel): `quicktodo_<ver>_x64.dmg`
+- Windows: `quicktodo_<ver>_x64-setup.exe` または `quicktodo_<ver>_x64_en-US.msi`
+
+署名・公証はしていない。macOS で「開発元を検証できない」と出る場合は、Finder で右クリック →「開く」で起動するか、`xattr -dr com.apple.quarantine /Applications/quicktodo.app` を実行する。Windows で SmartScreen が出る場合は「詳細情報」→「実行」。
+
+### リリースの作り方
+
+`v` で始まるタグを push すると、GitHub Actions (`.github/workflows/release.yml`) が macOS (arm64 / x64) と Windows (x64) をビルドし、同名の Release に成果物を添付して公開する。
+
+```sh
+# package.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml の version を揃えて上げてから
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Actions タブから手動実行 (`workflow_dispatch`) した場合は `tauri.conf.json` の version から `v<version>` のタグ・Release を作る。
+
 ## ビルド手順
 
 ### 必要なもの
