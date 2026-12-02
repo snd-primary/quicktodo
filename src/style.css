@@ -103,6 +103,121 @@ body {
   display: none;
 }
 
+#input-row[hidden],
+#list[hidden],
+#editor-wrap[hidden] {
+  display: none;
+}
+
+/*
+ * グループのメモ (Markdown)。残りの高さいっぱいに広げる。
+ * textarea (#editor) の文字は透明にして、真下の #editor-mirror が同じ文字を同じ位置に描く。
+ * 折り返し位置がずれないよう、2 つの要素の箱・フォント・折り返しの指定は必ず揃える。
+ */
+#editor-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#editor,
+#editor-mirror {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Hiragino Sans", "Yu Gothic UI", monospace;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.6;
+  letter-spacing: normal;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+#editor-mirror {
+  overflow-y: hidden;
+  color: var(--fg);
+  background: var(--input-bg);
+  border-color: var(--border);
+}
+
+#editor-wrap:focus-within #editor-mirror {
+  border-color: var(--accent);
+}
+
+#editor {
+  color: transparent;
+  caret-color: var(--fg);
+  background: transparent;
+  outline: none;
+  resize: none;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+/* チェックボックスの上ではクリックで切り替えられることを示す */
+#editor.over-checkbox {
+  cursor: pointer;
+}
+
+#editor::selection {
+  color: transparent;
+  background: var(--selected-bg);
+}
+
+#editor::placeholder {
+  color: var(--muted);
+}
+
+/* `- [ ]` の 5 文字分の幅はそのまま残し、文字を消してチェックボックスを重ねる */
+.md-check {
+  position: relative;
+  color: transparent;
+}
+
+.md-check::before {
+  content: "";
+  /*
+   * `- [ ]` の 5 文字分の幅のうち右端 (本文側) に寄せ、直後の空白にも半分かかるように置く。
+   * 本文との隙間が小さくなり、余った左側は箇条書きの字下げのように見える
+   */
+  position: absolute;
+  top: 50%;
+  right: -0.5ch;
+  width: 14px;
+  height: 14px;
+  transform: translateY(-50%);
+  border: 1.5px solid var(--muted);
+  border-radius: 4px;
+  box-sizing: border-box;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 10px;
+  line-height: 11px;
+  text-align: center;
+  color: var(--bg);
+}
+
+.md-check.done::before {
+  content: "✓";
+  background: var(--muted);
+  border-color: var(--muted);
+}
+
+.md-task-done {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
 #input-row {
   flex: none;
   display: flex;

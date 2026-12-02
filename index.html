@@ -36,6 +36,19 @@
         </button>
       </div>
       <ul id="list" aria-label="todos"></ul>
+      <div id="editor-wrap" hidden>
+        <!-- textarea の文字は透明にし、真下のこの層で - [ ] をチェックボックスとして描く -->
+        <div id="editor-mirror" aria-hidden="true"></div>
+        <textarea
+          id="editor"
+          aria-label="グループのメモ"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="メモを書く。行頭で - とスペースを打つと TODO になる"
+        ></textarea>
+      </div>
       <footer id="footer">
         <span id="hint"></span>
         <button id="clear-done" type="button" tabindex="-1" hidden>済みを削除</button>

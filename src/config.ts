@@ -8,8 +8,19 @@
 /** 保存ファイル名。アプリデータディレクトリ直下に置かれる。 */
 export const STORE_FILE = "todos.json";
 
-/** 保存データのスキーマバージョン。2 でグループ (groups / todos[].groupId) を追加。 */
-export const STORE_VERSION = 2 as const;
+/**
+ * 保存データのスキーマバージョン。
+ * 2 でグループ (groups / todos[].groupId) を追加、3 でグループの中身を Markdown のメモ (groups[].body) に変更。
+ */
+export const STORE_VERSION = 3 as const;
+
+/** メモ入力後、保存するまでの待ち時間 (ms)。ページを離れる・ウィンドウが隠れるときは即保存する。 */
+export const EDITOR_SAVE_DELAY = 300;
+
+/** メモで現在行 (選択範囲の各行) のチェックを切り替えるショートカット (CommandOrControl+Enter) の判定。 */
+export function isToggleTaskShortcut(e: KeyboardEvent): boolean {
+  return (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === "Enter";
+}
 
 /**
  * 入力欄でグループを作成する記法の判定。先頭が # (全角 ＃ も可) ならグループ名として扱い、
@@ -42,8 +53,8 @@ export const HELP_SECTIONS: { title: string; rows: [keys: string, action: string
     rows: [
       // 実際の値は src-tauri/src/lib.rs の TOGGLE_SHORTCUT
       ["⌘⇧Space", "ウィンドウを表示 / 非表示"],
-      ["Esc", "グループページならトップに戻る / トップならウィンドウを隠す (ヘルプ・編集中は閉じる / 取り消し)"],
-      ["⌘⇧⌫", "表示中のページの済み項目をすべて削除"],
+      ["Esc", "グループならトップに戻る / トップならウィンドウを隠す (ヘルプ・編集中は閉じる / 取り消し)"],
+      ["⌘⇧⌫", "表示中のページの済み項目 (メモでは - [x] 行) をすべて削除"],
       ["⌘/", "このヘルプを開閉"],
     ],
   },
@@ -67,6 +78,17 @@ export const HELP_SECTIONS: { title: string; rows: [keys: string, action: string
     ],
   },
   {
+    title: "グループ (メモ)",
+    rows: [
+      ["- Space", "行頭で打つと TODO (チェックボックス) になる。直後の ⌘Z でただの - に戻す"],
+      ["クリック", "チェックボックスのチェックを切り替え"],
+      ["⌘V", "貼り付けた箇条書き (- * +) を TODO に変換"],
+      ["⌘Enter", "現在行のチェックを切り替え (普通の行は TODO にする)"],
+      ["Enter", "箇条書き・TODO を次の行に引き継ぐ (空の項目で終了)"],
+      ["Tab ⇧Tab", "行の字下げ / 字下げ解除"],
+    ],
+  },
+  {
     title: "編集中",
     rows: [
       ["Enter", "確定 (空なら元のまま)"],
@@ -76,4 +98,7 @@ export const HELP_SECTIONS: { title: string; rows: [keys: string, action: string
 ];
 
 /** 最下部に表示するヒント。 */
-export const HINT_TEXT = "Enter 追加・開く  #名前 グループ  ↑↓ 移動  Space チェック  ← 編集  → 削除  Esc 戻る・隠す";
+export const HINT_TEXT = "Enter 追加・開く  #名前 グループ  ↑↓ 移動  Space チェック  ← 編集  → 削除  Esc 隠す";
+
+/** グループ (メモ) 表示中に最下部に表示するヒント。 */
+export const EDITOR_HINT_TEXT = "- Space で TODO  クリック・⌘Enter でチェック  Tab 字下げ  Esc 戻る";

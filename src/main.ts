@@ -1,11 +1,25 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
-import { HELP_SECTIONS, HINT_TEXT, isClearDoneShortcut, isHelpShortcut, parseGroupLabel } from "./config";
+import {
+  EDITOR_HINT_TEXT,
+  EDITOR_SAVE_DELAY,
+  HELP_SECTIONS,
+  HINT_TEXT,
+  isClearDoneShortcut,
+  isHelpShortcut,
+  isToggleTaskShortcut,
+  parseGroupLabel,
+} from "./config";
+import { bulletsToTasks, countTasks, listContinuation, parseTaskLine, removeDoneTasks, tasksOf, toggleTaskLine } from "./markdown";
 import { loadData, saveData, type Group, type Todo } from "./store";
 
 const win = getCurrentWindow();
 
 const input = document.getElementById("input") as HTMLInputElement;
+const inputRow = document.getElementById("input-row") as HTMLElement;
+const editor = document.getElementById("editor") as HTMLTextAreaElement;
+const editorWrap = document.getElementById("editor-wrap") as HTMLElement;
+const editorMirror = document.getElementById("editor-mirror") as HTMLElement;
 const pageHeader = document.getElementById("page-header") as HTMLElement;
 const pageTitle = document.getElementById("page-title") as HTMLElement;
 const pageCount = document.getElementById("page-count") as HTMLElement;
@@ -20,53 +34,57 @@ const groupModeButton = document.getElementById("group-mode") as HTMLButtonEleme
 
 let todos: Todo[] = [];
 let groups: Group[] = [];
-/** 表示中のページ。null はトップ、それ以外はそのグループのページ。 */
+/** 表示中のページ。null はトップ (TODO リスト)、それ以外はそのグループのメモ。 */
 let page: string | null = null;
-/** 選択中の行インデックス (rows() の添字)。-1 は入力欄モード。 */
+/** トップで選択中の行インデックス (rows() の添字)。-1 は入力欄モード。 */
 let selected = -1;
 /** 選択中の行をインライン編集中かどうか。編集中はフォーカスが編集欄に移る。 */
 let editing = false;
-/** オンの間は入力欄の Enter で TODO ではなくグループを作る (トップのみ)。作成したら自動でオフに戻る。 */
+/** オンの間は入力欄の Enter で TODO ではなくグループを作る。作成したら自動でオフに戻る。 */
 let groupMode = false;
 /** 編集欄ごとの IME 判定関数。要素は render のたびに作り直されるので要素に紐づける。 */
 const editImeGuards = new WeakMap<HTMLInputElement, (e: KeyboardEvent) => boolean>();
 
 // ---- rows ----------------------------------------------------------------
 
-/**
- * 画面上の 1 行。
- * トップ: グループ (ラベルのみ) → グループなしの TODO の順。
- * グループページ: そのグループの TODO のみ。
- */
+/** トップの 1 行。グループ (カード) → グループなしの TODO の順に並ぶ。 */
 type Row = { kind: "todo"; todo: Todo } | { kind: "group"; group: Group };
-
-function groupOf(t: Todo): Group | undefined {
-  return t.groupId === undefined ? undefined : groups.find((g) => g.id === t.groupId);
-}
 
 function currentGroup(): Group | undefined {
   return page === null ? undefined : groups.find((g) => g.id === page);
 }
 
-/** 表示中のページに出す TODO。 */
-function pageTodos(): Todo[] {
-  return page === null ? todos.filter((t) => !groupOf(t)) : todos.filter((t) => t.groupId === page);
-}
-
 function rows(): Row[] {
-  const out: Row[] = [];
-  if (page === null) for (const group of groups) out.push({ kind: "group", group });
-  for (const todo of pageTodos()) out.push({ kind: "todo", todo });
-  return out;
+  return [
+    ...groups.map((group): Row => ({ kind: "group", group })),
+    ...todos.map((todo): Row => ({ kind: "todo", todo })),
+  ];
 }
 
 function countText(g: Group): string {
-  const members = todos.filter((t) => t.groupId === g.id);
-  return `${members.filter((t) => !t.done).length}/${members.length}`;
+  const { done, total } = countTasks(g.body);
+  return `${total - done}/${total}`;
 }
 
+// ---- saving --------------------------------------------------------------
+
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+
 function save(): void {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
   void saveData({ todos, groups });
+}
+
+/** メモの入力中は保存を間引く。 */
+function scheduleSave(): void {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, EDITOR_SAVE_DELAY);
+}
+
+/** 間引き中の保存があればすぐ実行する。 */
+function flushSave(): void {
+  if (saveTimer !== undefined) save();
 }
 
 // ---- rendering -----------------------------------------------------------
@@ -104,7 +122,7 @@ function renderGroup(g: Group, i: number): HTMLLIElement {
   del.type = "button";
   del.tabIndex = -1;
   del.className = "group-delete";
-  del.title = "グループを削除 (未完了の項目はグループなしに移る)";
+  del.title = "グループを削除 (未完了の TODO はトップに移る)";
   del.setAttribute("aria-label", `グループ「${g.label}」を削除`);
   del.textContent = "×";
 
@@ -141,10 +159,28 @@ function renderTodo(t: Todo, i: number): HTMLLIElement {
   return li;
 }
 
-function render(): void {
+/** 件数・済みボタンなど、メモ入力のたびに変わる部分だけを描き直す。 */
+function renderChrome(): void {
   const group = currentGroup();
-  if (page !== null && !group) page = null; // 表示中のグループが消えていたらトップへ
-  if (page !== null) groupMode = false; // グループ作成はトップでのみ
+  pageTitle.textContent = group?.label ?? "";
+  pageCount.textContent = group ? countText(group) : "";
+  const doneCount = group ? countTasks(group.body).done : todos.filter((t) => t.done).length;
+  clearDoneButton.hidden = doneCount === 0;
+  clearDoneButton.textContent = `済みを削除 (${doneCount})`;
+}
+
+function render(): void {
+  if (page !== null && !currentGroup()) page = null; // 表示中のグループが消えていたらトップへ
+  const inGroup = page !== null;
+  document.body.classList.toggle("in-group", inGroup);
+  pageHeader.hidden = !inGroup;
+  inputRow.hidden = inGroup;
+  list.hidden = inGroup;
+  editorWrap.hidden = !inGroup;
+  hint.textContent = displayKeys(inGroup ? EDITOR_HINT_TEXT : HINT_TEXT);
+  renderChrome();
+  if (inGroup) return;
+
   const rs = rows();
   if (selected >= rs.length) selected = rs.length - 1; // 空なら -1 になる
   list.replaceChildren(
@@ -152,23 +188,9 @@ function render(): void {
   );
   document.body.classList.toggle("list-mode", selected >= 0);
   document.body.classList.toggle("editing", editing);
-  document.body.classList.toggle("in-group", page !== null);
-
-  pageHeader.hidden = !group;
-  pageTitle.textContent = group?.label ?? "";
-  pageCount.textContent = group ? countText(group) : "";
-  groupModeButton.hidden = page !== null;
-  input.placeholder = groupMode
-    ? "新しいグループ名"
-    : group
-      ? `${group.label} に追加`
-      : "今やること・考えていること";
+  input.placeholder = groupMode ? "新しいグループ名" : "今やること・考えていること";
   document.body.classList.toggle("group-mode", groupMode);
   groupModeButton.setAttribute("aria-checked", String(groupMode));
-
-  const doneCount = pageTodos().filter((t) => t.done).length;
-  clearDoneButton.hidden = doneCount === 0;
-  clearDoneButton.textContent = `済みを削除 (${doneCount})`;
   const sel = list.children[selected] as HTMLElement | undefined;
   sel?.scrollIntoView({ block: "nearest" });
 }
@@ -180,29 +202,50 @@ function setSelected(i: number): void {
 
 // ---- pages ---------------------------------------------------------------
 
-/** グループのページを開く。null でトップに戻る。戻ったときは元のグループの行を選択する。 */
+/** 表示中のページの主な入力欄 (トップは入力欄、グループはメモ) にフォーカスする。 */
+function focusCurrent(): void {
+  if (page !== null) editor.focus();
+  else input.focus();
+}
+
+/**
+ * グループのメモを開く。null でトップに戻る。
+ * 戻ったときは元のグループのカードを選択する。
+ */
 function openPage(id: string | null): void {
   if (editing) commitEdit();
+  flushSave();
   const from = page;
   page = id;
   selected = -1;
+  groupMode = false;
   input.value = "";
+  const group = currentGroup();
+  if (group) {
+    editor.value = group.body;
+    editor.setSelectionRange(editor.value.length, editor.value.length);
+    renderMirror();
+  }
   render();
   if (id === null && from !== null) {
     const i = rows().findIndex((r) => r.kind === "group" && r.group.id === from);
     if (i >= 0) setSelected(i);
   }
   list.scrollTop = 0;
-  input.focus();
+  if (group) {
+    editor.scrollTop = editor.scrollHeight;
+    syncMirrorScroll();
+  }
+  focusCurrent();
 }
 
-// ---- actions -------------------------------------------------------------
+// ---- actions (top) -------------------------------------------------------
 
 function addFromInput(): void {
   const text = input.value.trim();
   input.value = "";
   if (!text) {
-    // 入力が空のとき、選択中がグループならそのページを開く
+    // 入力が空のとき、選択中がグループならそのメモを開く
     const row = rows()[selected];
     if (row?.kind === "group") openPage(row.group.id);
     else if (selected >= 0) setSelected(-1);
@@ -210,19 +253,17 @@ function addFromInput(): void {
   }
   selected = -1;
 
-  // グループ作成はトップでのみ。作成モードなら入力全体が、そうでなければ #名前 の記法がグループ名
-  const label = page !== null ? null : groupMode ? text : parseGroupLabel(text);
+  // 作成モードなら入力全体が、そうでなければ #名前 の記法がグループ名
+  const label = groupMode ? text : parseGroupLabel(text);
   if (label !== null) {
-    const group: Group = { id: crypto.randomUUID(), label, createdAt: Date.now() };
+    const group: Group = { id: crypto.randomUUID(), label, createdAt: Date.now(), body: "" };
     groups.push(group);
-    groupMode = false;
     save();
-    openPage(group.id); // 作ったらそのまま中に TODO を追加できるよう開く
+    openPage(group.id); // 作ったらそのままメモを書けるよう開く
     return;
   }
 
   const todo: Todo = { id: crypto.randomUUID(), text, done: false, createdAt: Date.now() };
-  if (page !== null) todo.groupId = page;
   todos.push(todo);
   render();
   list.querySelector(`[data-id="${todo.id}"]`)?.scrollIntoView({ block: "nearest" });
@@ -244,7 +285,7 @@ function toggleSelected(): void {
 
 /**
  * 選択中の行を削除する。TODO はチェック済みのときだけ削除する。
- * グループは常に削除でき、中の済み TODO は一緒に削除、未完了の TODO はグループなしに移す。
+ * グループは常に削除でき、メモ内の未完了の TODO (- [ ] 行) だけトップの TODO として残す。
  */
 function deleteSelected(): void {
   const row = rows()[selected];
@@ -253,9 +294,10 @@ function deleteSelected(): void {
     if (!row.todo.done) return;
     todos = todos.filter((t) => t !== row.todo);
   } else {
-    const id = row.group.id;
-    todos = todos.filter((t) => t.groupId !== id || !t.done);
-    for (const t of todos) if (t.groupId === id) delete t.groupId;
+    for (const task of tasksOf(row.group.body)) {
+      if (task.done) continue;
+      todos.push({ id: crypto.randomUUID(), text: task.text, done: false, createdAt: Date.now() });
+    }
     groups = groups.filter((g) => g !== row.group);
   }
   // 削除後は同じ位置 (末尾を超えたら最後の行) を選択し直す。空なら -1 になる
@@ -305,13 +347,176 @@ function cancelEdit(): void {
   input.focus();
 }
 
-/** 表示中のページの済み TODO をすべて削除する。 */
+/** 表示中のページの済み TODO (メモでは - [x] 行) をすべて削除する。 */
 function clearDone(): void {
-  const done = new Set(pageTodos().filter((t) => t.done));
-  if (done.size === 0) return;
-  todos = todos.filter((t) => !done.has(t));
+  const group = currentGroup();
+  if (group) {
+    const body = removeDoneTasks(group.body);
+    if (body === group.body) return;
+    replaceEditorRange(0, editor.value.length, body, Math.min(editor.selectionStart, body.length));
+    return;
+  }
+  if (!todos.some((t) => t.done)) return;
+  todos = todos.filter((t) => !t.done);
   render(); // selected は範囲外なら render が詰める
   save();
+}
+
+// ---- editor (group memo) -------------------------------------------------
+
+function onEditorInput(): void {
+  const group = currentGroup();
+  if (!group) return;
+  group.body = editor.value;
+  renderMirror();
+  renderChrome();
+  scheduleSave();
+}
+
+/**
+ * textarea の下の層に同じテキストを描き、タスク行の `- [ ]` をチェックボックスにする。
+ * 文字はそのまま (透明にして) 残すので、折り返し位置は textarea と一致する。
+ */
+function renderMirror(): void {
+  const nodes: Node[] = [];
+  editor.value.split("\n").forEach((line, i) => {
+    if (i > 0) nodes.push(document.createTextNode("\n"));
+    const task = parseTaskLine(line);
+    if (!task) {
+      nodes.push(document.createTextNode(line));
+      return;
+    }
+    const check = document.createElement("span");
+    check.className = "md-check" + (task.done ? " done" : "");
+    check.dataset.line = String(i);
+    check.textContent = task.marker;
+    const rest = document.createElement("span");
+    if (task.done) rest.className = "md-task-done";
+    rest.textContent = task.rest;
+    nodes.push(document.createTextNode(task.indent), check, rest);
+  });
+  // 末尾の改行の分も高さを確保する (pre-wrap は最後の空行を高さに含めないため)
+  nodes.push(document.createTextNode("\n\u200b"));
+  editorMirror.replaceChildren(...nodes);
+  syncMirrorScroll();
+}
+
+function syncMirrorScroll(): void {
+  editorMirror.scrollTop = editor.scrollTop;
+}
+
+/** 画面上の座標にある、メモのチェックボックス (下の層) を返す。 */
+function checkboxAt(x: number, y: number): HTMLElement | undefined {
+  return document
+    .elementsFromPoint(x, y)
+    .find((el): el is HTMLElement => el instanceof HTMLElement && el.classList.contains("md-check"));
+}
+
+/** line 行目のタスクのチェックを切り替える。キャレット・選択範囲はそのまま保つ。 */
+function toggleTaskAt(line: number): void {
+  const lines = editor.value.split("\n");
+  const task = parseTaskLine(lines[line] ?? "");
+  if (!task) return;
+  let pos = task.checkAt;
+  for (let i = 0; i < line; i++) pos += lines[i].length + 1;
+  const { selectionStart, selectionEnd } = editor;
+  const scroll = editor.scrollTop;
+  replaceEditorRange(pos, pos + 1, task.done ? " " : "x", selectionStart, selectionEnd);
+  editor.scrollTop = scroll;
+  syncMirrorScroll();
+}
+
+/**
+ * メモの [start, end) を text に置き換え、キャレットを caret (省略時は挿入末尾) に置く。
+ * execCommand を使うと Cmd+Z で取り消せる。使えない環境では setRangeText で代用する。
+ */
+function replaceEditorRange(start: number, end: number, text: string, caret?: number, caretEnd?: number): void {
+  if (start === end && text === "") return;
+  editor.focus();
+  editor.setSelectionRange(start, end);
+  const ok = text === "" ? document.execCommand("delete") : document.execCommand("insertText", false, text);
+  if (!ok) {
+    editor.setRangeText(text, start, end, "end");
+    onEditorInput();
+  }
+  const c = caret ?? start + text.length;
+  editor.setSelectionRange(c, caretEnd ?? c);
+}
+
+/** pos を含む行の先頭位置。 */
+function lineStartAt(v: string, pos: number): number {
+  return pos <= 0 ? 0 : v.lastIndexOf("\n", pos - 1) + 1;
+}
+
+/** 選択範囲 (キャレットのみならその行) を含む行全体の範囲。 */
+function selectedLines(): { start: number; end: number; lines: string[] } {
+  const v = editor.value;
+  const start = lineStartAt(v, editor.selectionStart);
+  // 選択が次の行の先頭ちょうどで終わっている場合、その行は含めない
+  const selEnd =
+    editor.selectionEnd > editor.selectionStart && v[editor.selectionEnd - 1] === "\n"
+      ? editor.selectionEnd - 1
+      : editor.selectionEnd;
+  let end = v.indexOf("\n", selEnd);
+  if (end === -1) end = v.length;
+  return { start, end, lines: v.slice(start, end).split("\n") };
+}
+
+/** 各行に fn を適用する。キャレットのみの場合は行末からの位置を保つ。 */
+function mapSelectedLines(fn: (line: string) => string): void {
+  const { start, end, lines } = selectedLines();
+  const next = lines.map(fn).join("\n");
+  if (next === editor.value.slice(start, end)) return;
+  if (editor.selectionStart === editor.selectionEnd && lines.length === 1) {
+    const fromEnd = end - editor.selectionStart;
+    const caret = Math.max(start, start + next.length - fromEnd);
+    replaceEditorRange(start, end, next, caret);
+  } else {
+    replaceEditorRange(start, end, next, start, start + next.length);
+  }
+}
+
+/** Enter: 箇条書き・TODO の記号を次の行に引き継ぐ。処理したら true。 */
+function continueList(): boolean {
+  if (editor.selectionStart !== editor.selectionEnd) return false;
+  const caret = editor.selectionStart;
+  const v = editor.value;
+  const start = lineStartAt(v, caret);
+  let end = v.indexOf("\n", caret);
+  if (end === -1) end = v.length;
+  const cont = listContinuation(v.slice(start, end));
+  if (!cont || caret < start + cont.prefix.length) return false;
+  if (cont.empty) {
+    // 中身の無い項目で Enter したら記号を消してリストを終える
+    replaceEditorRange(start, end, "");
+    return true;
+  }
+  replaceEditorRange(caret, caret, "\n" + cont.next);
+  return true;
+}
+
+/**
+ * 行頭で `-` + スペースを打ったら `- [ ] ` に置き換えてチェックボックスにする。
+ * 日本語入力中の `ー` / `－` と全角スペースも同じ扱い。直後の Cmd+Z で `- ` に戻せる。
+ */
+function expandTaskShorthand(e: InputEvent): void {
+  if (e.isComposing || !e.data || !/[ \u3000]$/.test(e.data)) return;
+  if (editor.selectionStart !== editor.selectionEnd) return;
+  const caret = editor.selectionStart;
+  const start = lineStartAt(editor.value, caret);
+  const m = /^(\s*)[-－ー][ \u3000]$/.exec(editor.value.slice(start, caret));
+  if (!m) return;
+  replaceEditorRange(start, caret, `${m[1]}- [ ] `);
+}
+
+const INDENT = "  ";
+
+function indentLines(outdent: boolean): void {
+  mapSelectedLines((line) => {
+    if (!outdent) return INDENT + line;
+    if (line.startsWith(INDENT)) return line.slice(INDENT.length);
+    return line.replace(/^[ \t]/, "");
+  });
 }
 
 // ---- help ----------------------------------------------------------------
@@ -359,7 +564,14 @@ function setHelpOpen(open: boolean): void {
   helpButton.setAttribute("aria-expanded", String(open));
 }
 
+/** ヒント文などの ⌘ ⇧ ⌫ 表記を、macOS 以外では Ctrl+ / Shift+ / Backspace に直す。 */
+function displayKeys(text: string): string {
+  if (isMac) return text;
+  return text.replaceAll("⌘", "Ctrl+").replaceAll("⇧", "Shift+").replaceAll("⌫", "Backspace");
+}
+
 function hideWindow(): void {
+  flushSave();
   void win.hide();
 }
 
@@ -398,43 +610,49 @@ function imeGuard(el: HTMLElement): (e: KeyboardEvent) => boolean {
   };
 }
 
-let spaceToggledAt = 0;
-const shouldIgnoreForIme = imeGuard(input);
-
-input.addEventListener("keydown", (e) => {
-  if (shouldIgnoreForIme(e)) return;
-
+/**
+ * 入力欄・メモ共通のキー (ヘルプ・済み削除・ウィンドウを隠す)。処理したら true。
+ * ヘルプ表示中は Esc で閉じるだけ。それ以外のキーはヘルプを閉じて通常どおり処理する。
+ */
+function handleCommonKeys(e: KeyboardEvent): boolean {
   if (isHelpShortcut(e)) {
     e.preventDefault();
     setHelpOpen(!isHelpOpen());
-    return;
+    return true;
   }
   if (isHelpOpen()) {
-    // ヘルプ表示中は Esc で閉じるだけ。それ以外のキーはヘルプを閉じて通常どおり処理する
     setHelpOpen(false);
     if (e.key === "Escape") {
       e.preventDefault();
-      return;
+      return true;
     }
-  }
-
-  if (e.key === "Escape") {
-    e.preventDefault();
-    // グループ作成モード中はモード解除、グループページではトップに戻る。トップでは隠す
-    if (groupMode) setGroupMode(false);
-    else if (page !== null) openPage(null);
-    else hideWindow();
-    return;
   }
   if (isClearDoneShortcut(e)) {
     e.preventDefault();
     clearDone();
-    return;
+    return true;
   }
   // Cmd+W / Ctrl+W でも終了せず隠す
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "w") {
     e.preventDefault();
     hideWindow();
+    return true;
+  }
+  return false;
+}
+
+let spaceToggledAt = 0;
+const shouldIgnoreForIme = imeGuard(input);
+
+input.addEventListener("keydown", (e) => {
+  if (shouldIgnoreForIme(e)) return;
+  if (handleCommonKeys(e)) return;
+
+  if (e.key === "Escape") {
+    e.preventDefault();
+    // グループ作成モード中はモード解除だけ
+    if (groupMode) setGroupMode(false);
+    else hideWindow();
     return;
   }
   if (e.key === "Enter") {
@@ -504,6 +722,60 @@ input.addEventListener("input", (e) => {
   }
 });
 
+// メモのキー操作。IME の変換中 (変換確定の Enter を含む) は何もしない
+const shouldIgnoreEditorForIme = imeGuard(editor);
+editor.addEventListener("keydown", (e) => {
+  if (shouldIgnoreEditorForIme(e)) return;
+  if (handleCommonKeys(e)) return;
+
+  if (e.key === "Escape") {
+    e.preventDefault();
+    openPage(null);
+    return;
+  }
+  if (isToggleTaskShortcut(e)) {
+    e.preventDefault();
+    mapSelectedLines(toggleTaskLine);
+    return;
+  }
+  if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (continueList()) e.preventDefault();
+    return;
+  }
+  if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    indentLines(e.shiftKey);
+  }
+});
+editor.addEventListener("input", (e) => {
+  onEditorInput();
+  expandTaskShorthand(e as InputEvent);
+});
+editor.addEventListener("scroll", syncMirrorScroll);
+// 外から貼り付けた Markdown の箇条書きは TODO (チェックボックス) に変換して挿入する
+editor.addEventListener("paste", (e) => {
+  const raw = e.clipboardData?.getData("text/plain");
+  if (!raw) return;
+  const { selectionStart: start, selectionEnd: end, value } = editor;
+  // 行の途中に貼り付ける場合、1 行目は行頭にならないので変換しない
+  const atLineStart = value.slice(lineStartAt(value, start), start).trim() === "";
+  const text = raw.replace(/\r\n?/g, "\n");
+  const converted = bulletsToTasks(text, !atLineStart);
+  if (converted === text) return;
+  e.preventDefault();
+  replaceEditorRange(start, end, converted);
+});
+// チェックボックスのクリックでチェックを切り替える (キャレットは動かさない)
+editor.addEventListener("mousedown", (e) => {
+  const box = checkboxAt(e.clientX, e.clientY);
+  if (!box || e.button !== 0) return;
+  e.preventDefault();
+  toggleTaskAt(Number(box.dataset.line));
+});
+editor.addEventListener("mousemove", (e) => {
+  editor.classList.toggle("over-checkbox", !!checkboxAt(e.clientX, e.clientY));
+});
+
 // 編集欄のキー操作。要素は render のたびに作り直されるので list に委譲する。
 list.addEventListener("keydown", (e) => {
   const edit = e.target as HTMLElement;
@@ -522,10 +794,11 @@ list.addEventListener("focusout", (e) => {
   if (editing && (e.target as HTMLElement).classList?.contains("edit")) commitEdit();
 });
 
-// 何かの拍子にフォーカスが外れても入力欄へ戻す (編集中は編集欄に留める)
+// 何かの拍子にフォーカスが外れても、表示中のページの入力欄 / メモへ戻す (編集中は編集欄に留める)
 document.addEventListener("focusin", (e) => {
   if (editing) return;
-  if (e.target !== input) input.focus();
+  const want = page !== null ? editor : input;
+  if (e.target !== want) want.focus();
 });
 backButton.addEventListener("click", () => openPage(null));
 groupModeButton.addEventListener("click", () => {
@@ -534,11 +807,11 @@ groupModeButton.addEventListener("click", () => {
 });
 clearDoneButton.addEventListener("click", () => {
   clearDone();
-  input.focus();
+  focusCurrent();
 });
 helpButton.addEventListener("click", () => {
   setHelpOpen(!isHelpOpen());
-  input.focus();
+  focusCurrent();
 });
 // パネルの外側 (背景) をクリックしたら閉じる。パネル内のクリックは何もしない
 help.addEventListener("click", (e) => {
@@ -550,13 +823,18 @@ document.addEventListener("mousedown", (e) => {
     e.preventDefault();
     return;
   }
+  // メモ表示中: メモ内のクリックは既定動作 (キャレット移動・選択) に任せ、それ以外ではフォーカスを動かさない
+  if (page !== null) {
+    if (e.target !== editor) e.preventDefault();
+    return;
+  }
   // 編集欄内のクリックはキャレット移動などの既定動作に任せる
   if ((e.target as HTMLElement).classList?.contains("edit")) return;
   // 編集中に他をクリックしたら、選択を動かす前に編集を確定する
   commitEdit();
   // クリックしても構わないが、フォーカスは入力欄に留める
   const li = (e.target as HTMLElement).closest<HTMLElement>("li.todo, li.group");
-  // グループ見出しの × はそのグループを削除する
+  // グループの × はそのグループを削除する
   if ((e.target as HTMLElement).closest(".group-delete") && li?.dataset.index !== undefined) {
     e.preventDefault();
     setSelected(Number(li.dataset.index));
@@ -566,7 +844,7 @@ document.addEventListener("mousedown", (e) => {
   }
   e.preventDefault();
   if (li?.dataset.index !== undefined) {
-    // TODO はクリックでチェックを切り替え、グループはそのページを開く
+    // TODO はクリックでチェックを切り替え、グループはそのメモを開く
     const row = rows()[Number(li.dataset.index)];
     if (row?.kind === "group") {
       openPage(row.group.id);
@@ -578,11 +856,11 @@ document.addEventListener("mousedown", (e) => {
   input.focus();
 });
 document.addEventListener("contextmenu", (e) => e.preventDefault());
+window.addEventListener("beforeunload", flushSave);
 
 // ---- window lifecycle ----------------------------------------------------
 
 async function main(): Promise<void> {
-  hint.textContent = HINT_TEXT;
   renderHelp();
   ({ todos, groups } = await loadData());
   render();
@@ -591,13 +869,18 @@ async function main(): Promise<void> {
   // Rust 側がウィンドウを表示したとき
   await listen("quicktodo://shown", () => {
     setHelpOpen(false);
-    focusInput();
+    if (page !== null) editor.focus();
+    else focusInput();
   });
   await win.onFocusChanged(({ payload: focused }) => {
-    if (!focused) return;
+    // フォーカスを失うとウィンドウが隠れるので、書きかけのメモはここで保存する
+    if (!focused) {
+      flushSave();
+      return;
+    }
     const edit = editing ? editInput() : null;
     if (edit) edit.focus();
-    else input.focus();
+    else focusCurrent();
   });
 
   // 描画完了を Rust 側に通知 (これ以前にホットキーが押された場合は Rust が待ってから表示する)
