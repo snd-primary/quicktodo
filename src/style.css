@@ -49,29 +49,65 @@ body {
   gap: 8px;
 }
 
-#input-row {
+/* グループページ上部の見出し (戻るボタン + グループ名 + 件数) */
+#page-header {
   flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-/* 入力欄の左に出す追加先グループ。グループなしのときは隠す */
-#target {
+#page-header[hidden] {
+  display: none;
+}
+
+#back-button {
   flex: none;
-  max-width: 40%;
-  padding: 2px 8px;
-  font-size: 12px;
-  color: var(--accent);
-  background: var(--selected-bg);
-  border-radius: 999px;
+  width: 24px;
+  height: 24px;
+  padding: 0 0 2px;
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+#back-button:hover {
+  color: var(--fg);
+  border-color: var(--muted);
+}
+
+#page-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-#target[hidden] {
+#page-count {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#group-mode[hidden] {
   display: none;
+}
+
+#input-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 #input {
@@ -153,11 +189,6 @@ body {
   }
 }
 
-/* グループ作成モード中は追加先チップを隠し、入力欄がグループ名用であることを示す */
-body.group-mode #target {
-  display: none;
-}
-
 body.group-mode #input {
   font-weight: 600;
 }
@@ -191,41 +222,81 @@ body.list-mode #input {
   background: var(--selected-bg);
 }
 
-/* グループ見出し。2 つ目以降のグループや、グループなし項目の後には少し間を空ける */
+/* トップに並ぶグループのカード。クリック / Enter でそのグループのページを開く */
 .group {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-top: 8px;
-  padding: 4px 8px;
-  border-radius: 5px;
-  font-size: 12px;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 6px;
+  padding: 16px 10px;
   font-weight: 600;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.group:hover {
+  border-color: var(--muted);
+}
+
+/* 選択中のカードは枠線もアクセント色にする (背景は .group.selected の共通ルール) */
+.group.selected {
+  border-color: var(--accent);
+}
+
+/* カードの並びとグループなしの TODO の間を少し空ける */
+.group + .todo {
+  margin-top: 10px;
+}
+
+.group .chevron {
+  flex: none;
   color: var(--muted);
-}
-
-.group:first-child {
-  margin-top: 0;
-}
-
-.group.target .label {
-  color: var(--accent);
+  font-weight: 400;
 }
 
 .group .count {
   flex: none;
+  font-size: 12px;
+  color: var(--muted);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
+}
+
+/* グループ削除ボタン。見出しにカーソルを乗せたときか選択中だけ出す */
+.group-delete {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-left: auto;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  line-height: 16px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+  visibility: hidden;
+}
+
+.group:hover .group-delete,
+.group.selected .group-delete {
+  visibility: visible;
+}
+
+.group-delete:hover {
+  color: var(--fg);
+  border-color: var(--border);
 }
 
 .group .edit {
   font-weight: 600;
 }
 
-/* グループに属する項目は少し字下げして見出しとの関係を示す */
-.todo.grouped {
-  padding-left: 16px;
-}
+
 
 .box {
   flex: none;

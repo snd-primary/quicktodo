@@ -8,8 +8,12 @@
   </head>
   <body>
     <main id="app">
+      <nav id="page-header" hidden>
+        <button id="back-button" type="button" tabindex="-1" aria-label="トップに戻る" title="トップに戻る (Esc)">‹</button>
+        <h1 id="page-title"></h1>
+        <span id="page-count"></span>
+      </nav>
       <div id="input-row">
-        <span id="target" title="追加先グループ (Tab で切り替え)" hidden></span>
         <input
           id="input"
           type="text"

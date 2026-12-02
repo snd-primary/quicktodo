@@ -22,11 +22,6 @@ export function parseGroupLabel(text: string): string | null {
   return label ? label : null;
 }
 
-/** 追加先グループを切り替えるキーの判定 (Tab / Shift+Tab)。 */
-export function isCycleTargetKey(e: KeyboardEvent): boolean {
-  return e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey;
-}
-
 /** チェック済み項目を一括削除するショートカット (CommandOrControl+Shift+Backspace) の判定。 */
 export function isClearDoneShortcut(e: KeyboardEvent): boolean {
   return (e.metaKey || e.ctrlKey) && e.shiftKey && e.key === "Backspace";
@@ -47,27 +42,27 @@ export const HELP_SECTIONS: { title: string; rows: [keys: string, action: string
     rows: [
       // 実際の値は src-tauri/src/lib.rs の TOGGLE_SHORTCUT
       ["⌘⇧Space", "ウィンドウを表示 / 非表示"],
-      ["Esc", "ウィンドウを隠す (ヘルプ・編集中は閉じる / 取り消し)"],
-      ["⌘⇧⌫", "済み項目をすべて削除"],
+      ["Esc", "グループページならトップに戻る / トップならウィンドウを隠す (ヘルプ・編集中は閉じる / 取り消し)"],
+      ["⌘⇧⌫", "表示中のページの済み項目をすべて削除"],
       ["⌘/", "このヘルプを開閉"],
     ],
   },
   {
     title: "入力欄",
     rows: [
-      ["Enter", "入力内容を追加先グループに追加"],
-      ["#名前 Enter", "グループを作成し、追加先にする (「グループ」スイッチでも可)"],
-      ["Tab ⇧Tab", "追加先グループを切り替え"],
+      ["Enter", "入力内容を表示中のページに追加"],
+      ["#名前 Enter", "トップでグループを作成して開く (「グループ」スイッチでも可)"],
       ["↓", "リストの先頭を選択"],
     ],
   },
   {
     title: "リスト",
     rows: [
-      ["↑ ↓", "選択を移動 (先頭で ↑ は入力欄へ)。選択先のグループが追加先になる"],
+      ["↑ ↓", "選択を移動 (先頭で ↑ は入力欄へ)"],
+      ["Enter", "選択中のグループを開く"],
       ["Space", "チェックを切り替え"],
       ["←", "テキスト / グループ名を編集"],
-      ["→", "済みなら削除 (グループは未完了が無ければ中身ごと削除)"],
+      ["→", "済みなら削除 / グループならグループを削除 (未完了の項目はグループなしへ)"],
       ["文字キー", "入力欄に戻って入力"],
     ],
   },
@@ -81,4 +76,4 @@ export const HELP_SECTIONS: { title: string; rows: [keys: string, action: string
 ];
 
 /** 最下部に表示するヒント。 */
-export const HINT_TEXT = "Enter 追加  #名前 グループ  Tab 追加先  ↑↓ 移動  Space チェック  ← 編集  → 削除  Esc 隠す";
+export const HINT_TEXT = "Enter 追加・開く  #名前 グループ  ↑↓ 移動  Space チェック  ← 編集  → 削除  Esc 戻る・隠す";
