@@ -85,10 +85,9 @@ fn sanitize_store_file(app: &AppHandle) {
         return;
     };
     let valid = match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(serde_json::Value::Object(map)) => match map.get("todos") {
-            None | Some(serde_json::Value::Array(_)) => true,
-            Some(_) => false,
-        },
+        Ok(serde_json::Value::Object(map)) => ["todos", "groups"]
+            .iter()
+            .all(|k| matches!(map.get(*k), None | Some(serde_json::Value::Array(_)))),
         _ => false,
     };
     if !valid {

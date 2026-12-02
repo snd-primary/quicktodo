@@ -8,15 +8,29 @@
   </head>
   <body>
     <main id="app">
-      <input
-        id="input"
-        type="text"
-        autocomplete="off"
-        autocorrect="off"
-        autocapitalize="off"
-        spellcheck="false"
-        placeholder="今やること・考えていること"
-      />
+      <div id="input-row">
+        <span id="target" title="追加先グループ (Tab で切り替え)" hidden></span>
+        <input
+          id="input"
+          type="text"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="今やること・考えていること"
+        />
+        <button
+          id="group-mode"
+          type="button"
+          tabindex="-1"
+          role="switch"
+          aria-checked="false"
+          title="オンにすると、入力内容を新しいグループ名として作成する"
+        >
+          <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+          <span class="switch-label">グループ</span>
+        </button>
+      </div>
       <ul id="list" aria-label="todos"></ul>
       <footer id="footer">
         <span id="hint"></span>

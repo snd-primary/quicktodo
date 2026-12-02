@@ -1,62 +1,150 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
-import { HELP_SECTIONS, HINT_TEXT, isClearDoneShortcut, isHelpShortcut } from "./config";
-import { loadTodos, saveTodos, type Todo } from "./store";
+import {
+  HELP_SECTIONS,
+  HINT_TEXT,
+  isClearDoneShortcut,
+  isCycleTargetKey,
+  isHelpShortcut,
+  parseGroupLabel,
+} from "./config";
+import { loadData, saveData, type Group, type Todo } from "./store";
 
 const win = getCurrentWindow();
 
 const input = document.getElementById("input") as HTMLInputElement;
+const targetChip = document.getElementById("target") as HTMLElement;
 const list = document.getElementById("list") as HTMLUListElement;
 const hint = document.getElementById("hint") as HTMLElement;
 const clearDoneButton = document.getElementById("clear-done") as HTMLButtonElement;
 const helpButton = document.getElementById("help-button") as HTMLButtonElement;
 const help = document.getElementById("help") as HTMLElement;
 const helpBody = document.getElementById("help-body") as HTMLElement;
+const groupModeButton = document.getElementById("group-mode") as HTMLButtonElement;
 
 let todos: Todo[] = [];
-/** 選択中のインデックス。-1 は入力欄モード。 */
+let groups: Group[] = [];
+/** 選択中の行インデックス (rows() の添字)。-1 は入力欄モード。 */
 let selected = -1;
-/** 選択中の項目をインライン編集中かどうか。編集中はフォーカスが編集欄に移る。 */
+/** 入力欄から追加するときの追加先グループ id。null はグループなし。 */
+let target: string | null = null;
+/** 選択中の行をインライン編集中かどうか。編集中はフォーカスが編集欄に移る。 */
 let editing = false;
+/** オンの間は入力欄の Enter で TODO ではなくグループを作る。作成したら自動でオフに戻る。 */
+let groupMode = false;
 /** 編集欄ごとの IME 判定関数。要素は render のたびに作り直されるので要素に紐づける。 */
 const editImeGuards = new WeakMap<HTMLInputElement, (e: KeyboardEvent) => boolean>();
 
+// ---- rows ----------------------------------------------------------------
+
+/** 画面上の 1 行。グループなしの TODO → (グループ見出し → その TODO) × グループ数 の順に並ぶ。 */
+type Row = { kind: "todo"; todo: Todo } | { kind: "group"; group: Group };
+
+function groupOf(t: Todo): Group | undefined {
+  return t.groupId === undefined ? undefined : groups.find((g) => g.id === t.groupId);
+}
+
+function rows(): Row[] {
+  const out: Row[] = todos.filter((t) => !groupOf(t)).map((todo) => ({ kind: "todo", todo }));
+  for (const group of groups) {
+    out.push({ kind: "group", group });
+    for (const todo of todos) if (todo.groupId === group.id) out.push({ kind: "todo", todo });
+  }
+  return out;
+}
+
+/** 行が属するグループ id (見出し行ならそのグループ)。グループなしは null。 */
+function rowGroupId(row: Row): string | null {
+  if (row.kind === "group") return row.group.id;
+  return groupOf(row.todo)?.id ?? null;
+}
+
+function save(): void {
+  void saveData({ todos, groups });
+}
+
 // ---- rendering -----------------------------------------------------------
 
+function makeEdit(value: string): HTMLInputElement {
+  const edit = document.createElement("input");
+  edit.className = "text edit";
+  edit.type = "text";
+  edit.autocomplete = "off";
+  edit.spellcheck = false;
+  edit.value = value;
+  editImeGuards.set(edit, imeGuard(edit));
+  return edit;
+}
+
+function renderGroup(g: Group, i: number): HTMLLIElement {
+  const li = document.createElement("li");
+  li.className = "group" + (i === selected ? " selected" : "") + (g.id === target ? " target" : "");
+  li.dataset.index = String(i);
+
+  if (editing && i === selected) {
+    li.append(makeEdit(g.label));
+    return li;
+  }
+
+  const label = document.createElement("span");
+  label.className = "text label";
+  label.textContent = g.label;
+
+  const members = todos.filter((t) => t.groupId === g.id);
+  const count = document.createElement("span");
+  count.className = "count";
+  count.textContent = `${members.filter((t) => !t.done).length}/${members.length}`;
+
+  li.append(label, count);
+  return li;
+}
+
+function renderTodo(t: Todo, i: number): HTMLLIElement {
+  const li = document.createElement("li");
+  li.className =
+    "todo" + (t.done ? " done" : "") + (i === selected ? " selected" : "") + (groupOf(t) ? " grouped" : "");
+  li.dataset.index = String(i);
+  li.dataset.id = t.id;
+
+  const box = document.createElement("span");
+  box.className = "box";
+  box.setAttribute("aria-hidden", "true");
+  box.textContent = t.done ? "✓" : "";
+
+  if (editing && i === selected) {
+    li.append(box, makeEdit(t.text));
+    return li;
+  }
+
+  const text = document.createElement("span");
+  text.className = "text";
+  text.textContent = t.text;
+
+  li.append(box, text);
+  return li;
+}
+
 function render(): void {
+  if (target !== null && !groups.some((g) => g.id === target)) target = null;
+  const rs = rows();
+  if (selected >= rs.length) selected = rs.length - 1; // 空なら -1 になる
   list.replaceChildren(
-    ...todos.map((t, i) => {
-      const li = document.createElement("li");
-      li.className = "todo" + (t.done ? " done" : "") + (i === selected ? " selected" : "");
-      li.dataset.index = String(i);
-
-      const box = document.createElement("span");
-      box.className = "box";
-      box.setAttribute("aria-hidden", "true");
-      box.textContent = t.done ? "✓" : "";
-
-      if (editing && i === selected) {
-        const edit = document.createElement("input");
-        edit.className = "text edit";
-        edit.type = "text";
-        edit.autocomplete = "off";
-        edit.spellcheck = false;
-        edit.value = t.text;
-        editImeGuards.set(edit, imeGuard(edit));
-        li.append(box, edit);
-        return li;
-      }
-
-      const text = document.createElement("span");
-      text.className = "text";
-      text.textContent = t.text;
-
-      li.append(box, text);
-      return li;
-    }),
+    ...rs.map((r, i) => (r.kind === "group" ? renderGroup(r.group, i) : renderTodo(r.todo, i))),
   );
   document.body.classList.toggle("list-mode", selected >= 0);
   document.body.classList.toggle("editing", editing);
+
+  const targetGroup = groups.find((g) => g.id === target);
+  targetChip.hidden = !targetGroup;
+  targetChip.textContent = targetGroup?.label ?? "";
+  input.placeholder = groupMode
+    ? "新しいグループ名"
+    : targetGroup
+      ? `${targetGroup.label} に追加`
+      : "今やること・考えていること";
+  document.body.classList.toggle("group-mode", groupMode);
+  groupModeButton.setAttribute("aria-checked", String(groupMode));
+
   const doneCount = todos.filter((t) => t.done).length;
   clearDoneButton.hidden = doneCount === 0;
   clearDoneButton.textContent = `済みを削除 (${doneCount})`;
@@ -64,8 +152,11 @@ function render(): void {
   sel?.scrollIntoView({ block: "nearest" });
 }
 
+/** 行を選択する。選択した行のグループがそのまま追加先になる。 */
 function setSelected(i: number): void {
   selected = i;
+  const row = rows()[i];
+  if (row) target = rowGroupId(row);
   render();
 }
 
@@ -78,28 +169,72 @@ function addFromInput(): void {
     if (selected >= 0) setSelected(-1);
     return;
   }
-  todos.push({ id: crypto.randomUUID(), text, done: false, createdAt: Date.now() });
+  selected = -1;
+
+  // グループ作成モードなら入力全体がグループ名。そうでなければ #名前 の記法を見る
+  const label = groupMode ? text : parseGroupLabel(text);
+  if (label !== null) {
+    const group: Group = { id: crypto.randomUUID(), label, createdAt: Date.now() };
+    groups.push(group);
+    target = group.id;
+    groupMode = false;
+    render();
+    list.querySelector(".group.target")?.scrollIntoView({ block: "nearest" });
+    save();
+    return;
+  }
+
+  const todo: Todo = { id: crypto.randomUUID(), text, done: false, createdAt: Date.now() };
+  if (target !== null) todo.groupId = target;
+  todos.push(todo);
+  render();
+  list.querySelector(`[data-id="${todo.id}"]`)?.scrollIntoView({ block: "nearest" });
+  save();
+}
+
+/** 追加先グループを グループなし → 各グループ の順に巡回する。 */
+function setGroupMode(on: boolean): void {
+  groupMode = on;
+  render();
+}
+
+function cycleTarget(dir: 1 | -1): void {
+  const ids: (string | null)[] = [null, ...groups.map((g) => g.id)];
+  const cur = Math.max(0, ids.indexOf(target));
+  target = ids[(cur + dir + ids.length) % ids.length];
   selected = -1;
   render();
-  void saveTodos(todos);
+  list.querySelector(".group.target")?.scrollIntoView({ block: "nearest" });
 }
 
 function toggleSelected(): void {
-  const t = todos[selected];
-  if (!t) return;
-  t.done = !t.done;
+  const row = rows()[selected];
+  if (row?.kind !== "todo") return;
+  row.todo.done = !row.todo.done;
   render();
-  void saveTodos(todos);
+  save();
 }
 
-/** 選択中の項目がチェック済みなら削除する。未チェックなら何もしない。 */
+/**
+ * 選択中の行を削除する。TODO はチェック済みのときだけ、
+ * グループは未完了の TODO が無いときだけ (中の済み TODO ごと) 削除する。
+ */
 function deleteSelectedIfDone(): void {
-  const t = todos[selected];
-  if (!t || !t.done) return;
-  todos.splice(selected, 1);
-  if (selected >= todos.length) selected = todos.length - 1; // 空なら -1 になる
-  render();
-  void saveTodos(todos);
+  const row = rows()[selected];
+  if (!row) return;
+  if (row.kind === "todo") {
+    if (!row.todo.done) return;
+    todos = todos.filter((t) => t !== row.todo);
+  } else {
+    const id = row.group.id;
+    if (todos.some((t) => t.groupId === id && !t.done)) return;
+    todos = todos.filter((t) => t.groupId !== id);
+    groups = groups.filter((g) => g !== row.group);
+  }
+  // 削除後は同じ位置 (末尾を超えたら最後の行) を選択し直す。空なら -1 になる
+  const rs = rows();
+  setSelected(Math.min(selected, rs.length - 1));
+  save();
 }
 
 function editInput(): HTMLInputElement | null {
@@ -107,7 +242,7 @@ function editInput(): HTMLInputElement | null {
 }
 
 function startEdit(): void {
-  if (!todos[selected] || editing) return;
+  if (!rows()[selected] || editing) return;
   editing = true;
   render();
   const edit = editInput();
@@ -121,13 +256,16 @@ function startEdit(): void {
 function commitEdit(): void {
   if (!editing) return;
   const edit = editInput();
-  const t = todos[selected];
+  const row = rows()[selected];
   editing = false;
-  if (edit && t) {
+  if (edit && row) {
     const text = edit.value.trim();
-    if (text && text !== t.text) {
-      t.text = text;
-      void saveTodos(todos);
+    if (row.kind === "todo" && text && text !== row.todo.text) {
+      row.todo.text = text;
+      save();
+    } else if (row.kind === "group" && text && text !== row.group.label) {
+      row.group.label = text;
+      save();
     }
   }
   render();
@@ -144,9 +282,8 @@ function cancelEdit(): void {
 function clearDone(): void {
   if (!todos.some((t) => t.done)) return;
   todos = todos.filter((t) => !t.done);
-  if (selected >= todos.length) selected = todos.length - 1; // 空なら -1 になる
-  render();
-  void saveTodos(todos);
+  render(); // selected は範囲外なら render が詰める
+  save();
 }
 
 // ---- help ----------------------------------------------------------------
@@ -255,7 +392,9 @@ input.addEventListener("keydown", (e) => {
 
   if (e.key === "Escape") {
     e.preventDefault();
-    hideWindow();
+    // グループ作成モード中の Esc はモードを解除するだけ
+    if (groupMode) setGroupMode(false);
+    else hideWindow();
     return;
   }
   if (isClearDoneShortcut(e)) {
@@ -274,10 +413,15 @@ input.addEventListener("keydown", (e) => {
     addFromInput();
     return;
   }
+  if (isCycleTargetKey(e)) {
+    e.preventDefault();
+    cycleTarget(e.shiftKey ? -1 : 1);
+    return;
+  }
 
   if (selected === -1) {
     // 入力欄モード
-    if (e.key === "ArrowDown" && todos.length > 0) {
+    if (e.key === "ArrowDown" && rows().length > 0) {
       e.preventDefault();
       setSelected(0);
     }
@@ -288,7 +432,7 @@ input.addEventListener("keydown", (e) => {
   switch (e.key) {
     case "ArrowDown":
       e.preventDefault();
-      if (selected < todos.length - 1) setSelected(selected + 1);
+      if (selected < rows().length - 1) setSelected(selected + 1);
       return;
     case "ArrowUp":
       e.preventDefault();
@@ -359,6 +503,10 @@ document.addEventListener("focusin", (e) => {
   if (editing) return;
   if (e.target !== input) input.focus();
 });
+groupModeButton.addEventListener("click", () => {
+  setGroupMode(!groupMode);
+  focusInput();
+});
 clearDoneButton.addEventListener("click", () => {
   clearDone();
   input.focus();
@@ -382,10 +530,11 @@ document.addEventListener("mousedown", (e) => {
   // 編集中に他をクリックしたら、選択を動かす前に編集を確定する
   commitEdit();
   // クリックしても構わないが、フォーカスは入力欄に留める
-  const li = (e.target as HTMLElement).closest<HTMLElement>("li.todo");
+  const li = (e.target as HTMLElement).closest<HTMLElement>("li.todo, li.group");
   e.preventDefault();
   if (li?.dataset.index !== undefined) {
-    selected = Number(li.dataset.index);
+    // TODO はクリックでチェックを切り替え、グループ見出しは選択 (= 追加先に) するだけ
+    setSelected(Number(li.dataset.index));
     toggleSelected();
   }
   input.focus();
@@ -397,7 +546,7 @@ document.addEventListener("contextmenu", (e) => e.preventDefault());
 async function main(): Promise<void> {
   hint.textContent = HINT_TEXT;
   renderHelp();
-  todos = await loadTodos();
+  ({ todos, groups } = await loadData());
   render();
   input.focus();
 
