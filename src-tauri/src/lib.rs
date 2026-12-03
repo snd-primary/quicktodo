@@ -12,6 +12,23 @@ use tauri::{
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+#[cfg(target_os = "macos")]
+use tauri_nspanel::{
+    tauri_panel, CollectionBehavior, ManagerExt as _, PanelLevel, StyleMask, WebviewWindowExt as _,
+};
+
+#[cfg(target_os = "macos")]
+tauri_panel! {
+    // フルスクリーンアプリの上にも出せるよう、メインウィンドウを NSPanel として扱う
+    panel!(QuickTodoPanel {
+        config: {
+            can_become_key_window: true,
+            can_become_main_window: false,
+            is_floating_panel: true
+        }
+    })
+}
+
 // ---- 設定 -------------------------------------------------------------------
 
 /// ウィンドウの表示/非表示をトグルするグローバルショートカット。
@@ -49,8 +66,23 @@ fn show_window(app: &AppHandle) {
     }
     if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
         let _ = w.center();
-        let _ = w.show();
-        let _ = w.set_focus();
+        #[cfg(target_os = "macos")]
+        {
+            // AppKit の操作はメインスレッドで行う。
+            // パネルは非アクティブ化型なので、アプリをアクティブにせず
+            // (=スペースを切り替えずに) キー入力を受け取れる。
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Ok(panel) = handle.get_webview_panel(MAIN_WINDOW) {
+                    panel.show_and_make_key();
+                }
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
         let _ = app.emit_to(MAIN_WINDOW, EVENT_SHOWN, ());
     }
 }
@@ -59,6 +91,28 @@ fn hide_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
         let _ = w.hide();
     }
+}
+
+/// メインウィンドウを NSPanel に変換し、フルスクリーンのスペースにも重ねて表示できるようにする。
+#[cfg(target_os = "macos")]
+fn init_panel(app: &AppHandle) -> tauri::Result<()> {
+    let Some(w) = app.get_webview_window(MAIN_WINDOW) else {
+        return Ok(());
+    };
+    let panel = w.to_panel::<QuickTodoPanel>()?;
+    // メニューバーより上のレベルにして、フルスクリーンアプリにも隠れないようにする
+    panel.set_level(PanelLevel::Status.into());
+    panel.set_collection_behavior(
+        CollectionBehavior::new()
+            .can_join_all_spaces()
+            .full_screen_auxiliary()
+            .ignores_cycle()
+            .into(),
+    );
+    if let Err(e) = panel.add_style_mask(StyleMask::empty().nonactivating_panel().into()) {
+        eprintln!("quicktodo: failed to make panel non-activating: {e}");
+    }
+    Ok(())
 }
 
 fn toggle_window(app: &AppHandle) {
@@ -151,10 +205,22 @@ fn init_autostart(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn tauri_nspanel_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri_nspanel::init()
+}
+
+/// macOS 以外ではパネル化しないので、何もしないプラグインで代用する。
+#[cfg(not(target_os = "macos"))]
+fn tauri_nspanel_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("nspanel-noop").build()
+}
+
 pub fn run() {
     tauri::Builder::default()
         .manage(Readiness::default())
         .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(tauri_nspanel_plugin())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -170,6 +236,8 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let handle = app.handle().clone();
+            #[cfg(target_os = "macos")]
+            init_panel(&handle)?;
             sanitize_store_file(&handle);
             build_tray(&handle)?;
             init_autostart(&handle);
