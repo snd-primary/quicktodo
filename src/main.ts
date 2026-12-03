@@ -10,7 +10,7 @@ import {
   isToggleTaskShortcut,
   parseGroupLabel,
 } from "./config";
-import { bulletsToTasks, countTasks, listContinuation, parseTaskLine, removeDoneTasks, tasksOf, toggleTaskLine } from "./markdown";
+import { bulletsToTasks, countTasks, listContinuation, parseTaskLine, removeDoneTasks, toggleTaskLine } from "./markdown";
 import { loadData, saveData, type Group, type Todo } from "./store";
 
 const win = getCurrentWindow();
@@ -22,6 +22,7 @@ const editorWrap = document.getElementById("editor-wrap") as HTMLElement;
 const editorMirror = document.getElementById("editor-mirror") as HTMLElement;
 const pageHeader = document.getElementById("page-header") as HTMLElement;
 const pageTitle = document.getElementById("page-title") as HTMLElement;
+const pageTitleEdit = document.getElementById("page-title-edit") as HTMLInputElement;
 const pageCount = document.getElementById("page-count") as HTMLElement;
 const backButton = document.getElementById("back-button") as HTMLButtonElement;
 const list = document.getElementById("list") as HTMLUListElement;
@@ -42,6 +43,8 @@ let selected = -1;
 let editing = false;
 /** オンの間は入力欄の Enter で TODO ではなくグループを作る。作成したら自動でオフに戻る。 */
 let groupMode = false;
+/** グループ (メモ) 表示中にグループ名を編集中かどうか。 */
+let renamingPage = false;
 /** 編集欄ごとの IME 判定関数。要素は render のたびに作り直されるので要素に紐づける。 */
 const editImeGuards = new WeakMap<HTMLInputElement, (e: KeyboardEvent) => boolean>();
 
@@ -122,7 +125,7 @@ function renderGroup(g: Group, i: number): HTMLLIElement {
   del.type = "button";
   del.tabIndex = -1;
   del.className = "group-delete";
-  del.title = "グループを削除 (未完了の TODO はトップに移る)";
+  del.title = "グループを削除 (メモと TODO もすべて消える)";
   del.setAttribute("aria-label", `グループ「${g.label}」を削除`);
   del.textContent = "×";
 
@@ -214,6 +217,7 @@ function focusCurrent(): void {
  */
 function openPage(id: string | null): void {
   if (editing) commitEdit();
+  if (renamingPage) commitPageRename(false);
   flushSave();
   const from = page;
   page = id;
@@ -285,7 +289,7 @@ function toggleSelected(): void {
 
 /**
  * 選択中の行を削除する。TODO はチェック済みのときだけ削除する。
- * グループは常に削除でき、メモ内の未完了の TODO (- [ ] 行) だけトップの TODO として残す。
+ * グループは常に削除でき、メモ (中の TODO を含む) もまとめて消える。
  */
 function deleteSelected(): void {
   const row = rows()[selected];
@@ -294,10 +298,6 @@ function deleteSelected(): void {
     if (!row.todo.done) return;
     todos = todos.filter((t) => t !== row.todo);
   } else {
-    for (const task of tasksOf(row.group.body)) {
-      if (task.done) continue;
-      todos.push({ id: crypto.randomUUID(), text: task.text, done: false, createdAt: Date.now() });
-    }
     groups = groups.filter((g) => g !== row.group);
   }
   // 削除後は同じ位置 (末尾を超えたら最後の行) を選択し直す。空なら -1 になる
@@ -360,6 +360,45 @@ function clearDone(): void {
   todos = todos.filter((t) => !t.done);
   render(); // selected は範囲外なら render が詰める
   save();
+}
+
+// ---- rename (group page) -------------------------------------------------
+
+/** グループ (メモ) 表示中、見出しのグループ名をその場で編集し始める。 */
+function startPageRename(): void {
+  const group = currentGroup();
+  if (!group || renamingPage) return;
+  renamingPage = true;
+  pageTitleEdit.value = group.label;
+  pageTitle.hidden = true;
+  pageTitleEdit.hidden = false;
+  pageTitleEdit.focus();
+  pageTitleEdit.select();
+}
+
+function endPageRename(refocus: boolean): void {
+  renamingPage = false;
+  pageTitleEdit.hidden = true;
+  pageTitle.hidden = false;
+  renderChrome();
+  if (refocus) editor.focus();
+}
+
+/** グループ名の編集を確定する。空にされた場合は元の名前を保つ。 */
+function commitPageRename(refocus = true): void {
+  if (!renamingPage) return;
+  const group = currentGroup();
+  const label = pageTitleEdit.value.trim();
+  if (group && label && label !== group.label) {
+    group.label = label;
+    save();
+  }
+  endPageRename(refocus);
+}
+
+function cancelPageRename(): void {
+  if (!renamingPage) return;
+  endPageRename(true);
 }
 
 // ---- editor (group memo) -------------------------------------------------
@@ -733,6 +772,11 @@ editor.addEventListener("keydown", (e) => {
     openPage(null);
     return;
   }
+  if (e.key === "F2") {
+    e.preventDefault();
+    startPageRename();
+    return;
+  }
   if (isToggleTaskShortcut(e)) {
     e.preventDefault();
     mapSelectedLines(toggleTaskLine);
@@ -794,9 +838,24 @@ list.addEventListener("focusout", (e) => {
   if (editing && (e.target as HTMLElement).classList?.contains("edit")) commitEdit();
 });
 
+// グループ名の編集欄のキー操作
+const shouldIgnoreTitleForIme = imeGuard(pageTitleEdit);
+pageTitleEdit.addEventListener("keydown", (e) => {
+  if (shouldIgnoreTitleForIme(e)) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    commitPageRename();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    cancelPageRename();
+  }
+});
+// フォーカスが外れた場合 (ウィンドウが隠れるなど) は確定扱いにする
+pageTitleEdit.addEventListener("blur", () => commitPageRename(false));
+
 // 何かの拍子にフォーカスが外れても、表示中のページの入力欄 / メモへ戻す (編集中は編集欄に留める)
 document.addEventListener("focusin", (e) => {
-  if (editing) return;
+  if (editing || renamingPage) return;
   const want = page !== null ? editor : input;
   if (e.target !== want) want.focus();
 });
@@ -823,9 +882,12 @@ document.addEventListener("mousedown", (e) => {
     e.preventDefault();
     return;
   }
-  // メモ表示中: メモ内のクリックは既定動作 (キャレット移動・選択) に任せ、それ以外ではフォーカスを動かさない
+  // メモ表示中: メモ内・グループ名の編集欄のクリックは既定動作 (キャレット移動・選択) に任せ、
+  // グループ名のクリックはその編集を始める。それ以外ではフォーカスを動かさない
   if (page !== null) {
-    if (e.target !== editor) e.preventDefault();
+    if (e.target === editor || e.target === pageTitleEdit) return;
+    e.preventDefault();
+    if (e.target === pageTitle && e.button === 0) startPageRename();
     return;
   }
   // 編集欄内のクリックはキャレット移動などの既定動作に任せる
@@ -878,7 +940,7 @@ async function main(): Promise<void> {
       flushSave();
       return;
     }
-    const edit = editing ? editInput() : null;
+    const edit = editing ? editInput() : renamingPage ? pageTitleEdit : null;
     if (edit) edit.focus();
     else focusCurrent();
   });

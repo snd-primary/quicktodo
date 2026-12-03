@@ -73,7 +73,7 @@ export const HELP_SECTIONS: { title: string; rows: [keys: string, action: string
       ["Enter", "選択中のグループを開く"],
       ["Space", "チェックを切り替え"],
       ["←", "テキスト / グループ名を編集"],
-      ["→", "済みなら削除 / グループならグループを削除 (未完了の項目はグループなしへ)"],
+      ["→", "済みなら削除 / グループならグループを削除 (メモと TODO もすべて消える)"],
       ["文字キー", "入力欄に戻って入力"],
     ],
   },
@@ -86,6 +86,7 @@ export const HELP_SECTIONS: { title: string; rows: [keys: string, action: string
       ["⌘Enter", "現在行のチェックを切り替え (普通の行は TODO にする)"],
       ["Enter", "箇条書き・TODO を次の行に引き継ぐ (空の項目で終了)"],
       ["Tab ⇧Tab", "行の字下げ / 字下げ解除"],
+      ["F2", "グループ名を変更 (上部のグループ名のクリックでも可)"],
     ],
   },
   {

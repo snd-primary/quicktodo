@@ -92,6 +92,22 @@ body {
   text-overflow: ellipsis;
 }
 
+#page-title {
+  cursor: text;
+}
+
+#page-title-edit {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+#page-title-edit[hidden] {
+  display: none;
+}
+
 #page-count {
   flex: none;
   font-size: 12px;
