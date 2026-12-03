@@ -1,6 +1,6 @@
 [package]
 name = "quicktodo"
-version = "0.1.0"
+version = "0.2.0"
 description = "Resident, keyboard-only minimal TODO app"
 edition = "2021"
 publish = false
