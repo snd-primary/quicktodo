@@ -112,10 +112,14 @@ Actions タブから手動実行 (`workflow_dispatch`) した場合は `tauri.co
 
 ```sh
 npm install
-npm run tauri dev
+npm run dev:app
 ```
 
-dev ビルドではログイン時自動起動の登録は行わない (開発用バイナリのパスが登録されるのを避けるため)
+`dev:app` は `src-tauri/tauri.dev.conf.json` で identifier を `com.snd.quicktodo.dev` に差し替えて起動する。インストール済みのアプリとは別のデータディレクトリ (macOS なら `~/Library/Application Support/com.snd.quicktodo.dev/`) を使うので、普段使いのデータには触れない。
+
+- 素の `npm run tauri dev` は本番と同じ identifier になるため、起動時にエラーで止める
+- ウィンドウ表示のショートカットは `Cmd/Ctrl+Shift+Alt+Space` (本番と同時に起動できるように)。トレイのツールチップは「quicktodo (dev)」
+- ログイン時自動起動の登録は行わない (開発用バイナリのパスが登録されるのを避けるため)
 
 ### リリースビルド
 

@@ -32,7 +32,12 @@ tauri_panel! {
 // ---- 設定 -------------------------------------------------------------------
 
 /// ウィンドウの表示/非表示をトグルするグローバルショートカット。
-pub const TOGGLE_SHORTCUT: &str = "CommandOrControl+Shift+Space";
+/// dev ビルドはインストール済みのアプリと同時に起動できるよう別のキーにする (src/config.ts の表示と揃える)。
+pub const TOGGLE_SHORTCUT: &str = if cfg!(debug_assertions) {
+    "CommandOrControl+Shift+Alt+Space"
+} else {
+    "CommandOrControl+Shift+Space"
+};
 
 /// ウィンドウがフォーカスを失ったら隠す (ランチャー的な挙動)。
 pub const HIDE_ON_BLUR: bool = true;
@@ -49,6 +54,8 @@ const MAIN_WINDOW: &str = "main";
 const EVENT_SHOWN: &str = "quicktodo://shown";
 const EVENT_READY: &str = "quicktodo://ready";
 const AUTOSTART_MARKER: &str = ".autostart-initialized";
+/// 本番の identifier (tauri.conf.json)。dev ビルドはこれ以外 (tauri.dev.conf.json) で起動する。
+const PROD_IDENTIFIER: &str = "com.snd.quicktodo";
 
 /// フロントエンドの描画完了を待つための状態。
 #[derive(Default)]
@@ -161,7 +168,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
         .show_menu_on_left_click(true)
-        .tooltip("quicktodo")
+        .tooltip(if cfg!(debug_assertions) { "quicktodo (dev)" } else { "quicktodo" })
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_window(app),
             "quit" => app.exit(0),
@@ -232,6 +239,13 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            // dev ビルドが本番と同じ identifier だと、インストール済みアプリのデータ (todos.json) を書き換えてしまう
+            if cfg!(debug_assertions) && app.config().identifier == PROD_IDENTIFIER {
+                return Err(format!(
+                    "dev build must not use the production identifier ({PROD_IDENTIFIER}); run `npm run dev:app`"
+                )
+                .into());
+            }
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 

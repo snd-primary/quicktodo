@@ -666,6 +666,7 @@ function displayKey(k: string): string {
   return k
     .replace("⌘", "Ctrl+")
     .replace("⇧", "Shift+")
+    .replace("⌥", "Alt+")
     .replace("⌫", "Backspace");
 }
 
@@ -704,7 +705,7 @@ function setHelpOpen(open: boolean): void {
 /** ヒント文などの ⌘ ⇧ ⌫ 表記を、macOS 以外では Ctrl+ / Shift+ / Backspace に直す。 */
 function displayKeys(text: string): string {
   if (isMac) return text;
-  return text.replaceAll("⌘", "Ctrl+").replaceAll("⇧", "Shift+").replaceAll("⌫", "Backspace");
+  return text.replaceAll("⌘", "Ctrl+").replaceAll("⇧", "Shift+").replaceAll("⌥", "Alt+").replaceAll("⌫", "Backspace");
 }
 
 function hideWindow(): void {

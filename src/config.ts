@@ -45,14 +45,14 @@ export function isHelpShortcut(e: KeyboardEvent): boolean {
 
 /**
  * ヘルプ画面に表示するショートカット一覧。表示用の文字列で、実際の判定は各ハンドラにある。
- * キーは半角スペース区切りで複数書ける。⌘ ⇧ ⌫ は macOS 以外では Ctrl / Shift / Backspace に置き換えて表示する。
+ * キーは半角スペース区切りで複数書ける。⌘ ⇧ ⌥ ⌫ は macOS 以外では Ctrl / Shift / Alt / Backspace に置き換えて表示する。
  */
 export const HELP_SECTIONS: { title: string; rows: [keys: string, action: string][] }[] = [
   {
     title: "どこでも",
     rows: [
-      // 実際の値は src-tauri/src/lib.rs の TOGGLE_SHORTCUT
-      ["⌘⇧Space", "ウィンドウを表示 / 非表示"],
+      // 実際の値は src-tauri/src/lib.rs の TOGGLE_SHORTCUT (dev ビルドは Alt 付き)
+      [import.meta.env.DEV ? "⌘⇧⌥Space" : "⌘⇧Space", "ウィンドウを表示 / 非表示"],
       ["Esc", "メモ (ノーマル) ならトップに戻る / トップならウィンドウを隠す (ヘルプ・編集中は閉じる / 取り消し)"],
       ["⌘⇧⌫", "表示中のページの済み項目 (メモでは - [x] 行) をすべて削除"],
       ["⌘/", "このヘルプを開閉"],
