@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
 import {
   EDITOR_HINT_TEXT,
+  EDITOR_NORMAL_HINT_TEXT,
   EDITOR_SAVE_DELAY,
   HELP_SECTIONS,
   HINT_TEXT,
@@ -12,6 +13,7 @@ import {
 } from "./config";
 import { bulletsToTasks, countTasks, listContinuation, parseTaskLine, removeDoneTasks, toggleTaskLine } from "./markdown";
 import { loadData, saveData, type Group, type Todo } from "./store";
+import { INDENT, lineStart, normalCursor, Vim } from "./vim";
 
 const win = getCurrentWindow();
 
@@ -32,6 +34,7 @@ const helpButton = document.getElementById("help-button") as HTMLButtonElement;
 const help = document.getElementById("help") as HTMLElement;
 const helpBody = document.getElementById("help-body") as HTMLElement;
 const groupModeButton = document.getElementById("group-mode") as HTMLButtonElement;
+const vimModeLabel = document.getElementById("vim-mode") as HTMLElement;
 
 let todos: Todo[] = [];
 let groups: Group[] = [];
@@ -45,6 +48,8 @@ let editing = false;
 let groupMode = false;
 /** グループ (メモ) 表示中にグループ名を編集中かどうか。 */
 let renamingPage = false;
+/** メモの Vim のモード。ノーマルモードの間は textarea を readOnly にして文字が入らないようにする。 */
+let vimMode: "normal" | "insert" = "insert";
 /** 編集欄ごとの IME 判定関数。要素は render のたびに作り直されるので要素に紐づける。 */
 const editImeGuards = new WeakMap<HTMLInputElement, (e: KeyboardEvent) => boolean>();
 
@@ -172,6 +177,11 @@ function renderChrome(): void {
   clearDoneButton.textContent = `済みを削除 (${doneCount})`;
 }
 
+function renderHint(): void {
+  const text = page === null ? HINT_TEXT : vimMode === "normal" ? EDITOR_NORMAL_HINT_TEXT : EDITOR_HINT_TEXT;
+  hint.textContent = displayKeys(text);
+}
+
 function render(): void {
   if (page !== null && !currentGroup()) page = null; // 表示中のグループが消えていたらトップへ
   const inGroup = page !== null;
@@ -180,7 +190,7 @@ function render(): void {
   inputRow.hidden = inGroup;
   list.hidden = inGroup;
   editorWrap.hidden = !inGroup;
-  hint.textContent = displayKeys(inGroup ? EDITOR_HINT_TEXT : HINT_TEXT);
+  renderHint();
   renderChrome();
   if (inGroup) return;
 
@@ -227,8 +237,8 @@ function openPage(id: string | null): void {
   const group = currentGroup();
   if (group) {
     editor.value = group.body;
-    editor.setSelectionRange(editor.value.length, editor.value.length);
-    renderMirror();
+    // 空のメモ (作ったばかりのグループなど) はすぐ書けるよう挿入モードで開く
+    setVimMode(group.body === "" ? "insert" : "normal", editor.value.length);
   }
   render();
   if (id === null && from !== null) {
@@ -239,6 +249,7 @@ function openPage(id: string | null): void {
   if (group) {
     editor.scrollTop = editor.scrollHeight;
     syncMirrorScroll();
+    revealCursor();
   }
   focusCurrent();
 }
@@ -309,14 +320,14 @@ function editInput(): HTMLInputElement | null {
   return list.querySelector<HTMLInputElement>("input.edit");
 }
 
-function startEdit(): void {
+function startEdit(caretAtStart = false): void {
   if (!rows()[selected] || editing) return;
   editing = true;
   render();
   const edit = editInput();
   if (!edit) return;
   edit.focus();
-  const n = edit.value.length;
+  const n = caretAtStart ? 0 : edit.value.length;
   edit.setSelectionRange(n, n);
 }
 
@@ -417,22 +428,44 @@ function onEditorInput(): void {
  * 文字はそのまま (透明にして) 残すので、折り返し位置は textarea と一致する。
  */
 function renderMirror(): void {
+  // ノーマルモードのカーソル (ブロック) もこの層に描く
+  const cursor = vimMode === "normal" ? editor.selectionStart : -1;
+  /** value の at 文字目から始まる文字列 s のノード。カーソルがあればその 1 文字を囲む。 */
+  const seg = (s: string, at: number): Node[] => {
+    if (cursor < at || cursor >= at + s.length) return [document.createTextNode(s)];
+    const i = cursor - at;
+    const code = s.charCodeAt(i);
+    const len = code >= 0xd800 && code <= 0xdbff && i + 1 < s.length ? 2 : 1;
+    const span = document.createElement("span");
+    span.className = "vim-cursor";
+    span.textContent = s.slice(i, i + len);
+    return [document.createTextNode(s.slice(0, i)), span, document.createTextNode(s.slice(i + len))];
+  };
   const nodes: Node[] = [];
+  let at = 0;
   editor.value.split("\n").forEach((line, i) => {
     if (i > 0) nodes.push(document.createTextNode("\n"));
     const task = parseTaskLine(line);
     if (!task) {
-      nodes.push(document.createTextNode(line));
-      return;
+      nodes.push(...seg(line, at));
+    } else {
+      const check = document.createElement("span");
+      check.className = "md-check" + (task.done ? " done" : "");
+      check.dataset.line = String(i);
+      check.append(...seg(task.marker, at + task.indent.length));
+      const rest = document.createElement("span");
+      if (task.done) rest.className = "md-task-done";
+      rest.append(...seg(task.rest, at + task.indent.length + task.marker.length));
+      nodes.push(...seg(task.indent, at), check, rest);
     }
-    const check = document.createElement("span");
-    check.className = "md-check" + (task.done ? " done" : "");
-    check.dataset.line = String(i);
-    check.textContent = task.marker;
-    const rest = document.createElement("span");
-    if (task.done) rest.className = "md-task-done";
-    rest.textContent = task.rest;
-    nodes.push(document.createTextNode(task.indent), check, rest);
+    // 空行 (と行末) のカーソルは幅を取らない要素で描く
+    if (cursor === at + line.length) {
+      const span = document.createElement("span");
+      span.className = "vim-cursor eol";
+      span.textContent = "\u200b";
+      nodes.push(span);
+    }
+    at += line.length + 1;
   });
   // 末尾の改行の分も高さを確保する (pre-wrap は最後の空行を高さに含めないため)
   nodes.push(document.createTextNode("\n\u200b"));
@@ -443,6 +476,69 @@ function renderMirror(): void {
 function syncMirrorScroll(): void {
   editorMirror.scrollTop = editor.scrollTop;
 }
+
+/** ノーマルモードのカーソルが見えるようにメモをスクロールする。 */
+function revealCursor(): void {
+  const el = editorMirror.querySelector<HTMLElement>(".vim-cursor");
+  if (!el) return;
+  const margin = 8;
+  const top = el.offsetTop;
+  const bottom = top + el.offsetHeight;
+  if (top < editor.scrollTop + margin) editor.scrollTop = Math.max(0, top - margin);
+  else if (bottom > editor.scrollTop + editor.clientHeight - margin)
+    editor.scrollTop = bottom - editor.clientHeight + margin;
+  syncMirrorScroll();
+}
+
+/**
+ * メモの Vim のモードを切り替える。pos を渡すとキャレット (カーソル) をそこに置く。
+ * ノーマルモードでは textarea を readOnly にし、キー入力・IME・貼り付けで文字が入らないようにする。
+ */
+function setVimMode(mode: "normal" | "insert", pos = editor.selectionStart): void {
+  vimMode = mode;
+  vim.reset();
+  editor.readOnly = mode === "normal";
+  document.body.classList.toggle("vim-normal", mode === "normal");
+  vimModeLabel.textContent = mode === "normal" ? "NORMAL" : "INSERT";
+  vimModeLabel.classList.toggle("insert", mode === "insert");
+  const c = mode === "normal" ? normalCursor(editor.value, pos) : pos;
+  editor.setSelectionRange(c, c);
+  renderHint();
+  renderMirror();
+  if (mode === "normal") revealCursor();
+}
+
+/** undo / redo。readOnly の間は効かないので一時的に外す。 */
+function editorHistory(command: "undo" | "redo"): void {
+  const ro = editor.readOnly;
+  editor.readOnly = false;
+  editor.focus();
+  document.execCommand(command);
+  editor.readOnly = ro;
+}
+
+const vim = new Vim({
+  text: () => editor.value,
+  cursor: () => editor.selectionStart,
+  setCursor: (pos) => {
+    editor.setSelectionRange(pos, pos);
+    renderMirror();
+    revealCursor();
+  },
+  replace: (start, end, text) => replaceEditorRange(start, end, text),
+  insert: (pos) => setVimMode("insert", pos),
+  undo: () => editorHistory("undo"),
+  redo: () => editorHistory("redo"),
+  toggleTask: () => {
+    editor.setSelectionRange(editor.selectionStart, editor.selectionStart);
+    // 1 行・キャレットのみなら mapSelectedLines が行末からの位置を保つので、カーソルは同じ文字の上に残る
+    mapSelectedLines(toggleTaskLine);
+    const c = normalCursor(editor.value, editor.selectionStart);
+    editor.setSelectionRange(c, c);
+    renderMirror();
+  },
+  leave: () => openPage(null),
+});
 
 /** 画面上の座標にある、メモのチェックボックス (下の層) を返す。 */
 function checkboxAt(x: number, y: number): HTMLElement | undefined {
@@ -472,12 +568,16 @@ function toggleTaskAt(line: number): void {
 function replaceEditorRange(start: number, end: number, text: string, caret?: number, caretEnd?: number): void {
   if (start === end && text === "") return;
   editor.focus();
+  // ノーマルモード (readOnly) からの編集も通す
+  const ro = editor.readOnly;
+  editor.readOnly = false;
   editor.setSelectionRange(start, end);
   const ok = text === "" ? document.execCommand("delete") : document.execCommand("insertText", false, text);
   if (!ok) {
     editor.setRangeText(text, start, end, "end");
     onEditorInput();
   }
+  editor.readOnly = ro;
   const c = caret ?? start + text.length;
   editor.setSelectionRange(c, caretEnd ?? c);
 }
@@ -539,7 +639,7 @@ function continueList(): boolean {
  * 日本語入力中の `ー` / `－` と全角スペースも同じ扱い。直後の Cmd+Z で `- ` に戻せる。
  */
 function expandTaskShorthand(e: InputEvent): void {
-  if (e.isComposing || !e.data || !/[ \u3000]$/.test(e.data)) return;
+  if (vimMode !== "insert" || e.isComposing || !e.data || !/[ \u3000]$/.test(e.data)) return;
   if (editor.selectionStart !== editor.selectionEnd) return;
   const caret = editor.selectionStart;
   const start = lineStartAt(editor.value, caret);
@@ -547,8 +647,6 @@ function expandTaskShorthand(e: InputEvent): void {
   if (!m) return;
   replaceEditorRange(start, caret, `${m[1]}- [ ] `);
 }
-
-const INDENT = "  ";
 
 function indentLines(outdent: boolean): void {
   mapSelectedLines((line) => {
@@ -681,6 +779,13 @@ function handleCommonKeys(e: KeyboardEvent): boolean {
 }
 
 let spaceToggledAt = 0;
+/** リストモードで入力途中のカウント (5j など) と、2 打目を待つキー (gg / dd)。 */
+let listCountText = "";
+let listPending: "g" | "d" | null = null;
+
+function listCount(): number | null {
+  return listCountText === "" ? null : Number(listCountText);
+}
 const shouldIgnoreForIme = imeGuard(input);
 
 input.addEventListener("keydown", (e) => {
@@ -709,16 +814,68 @@ input.addEventListener("keydown", (e) => {
     return;
   }
 
-  // リストモード
+  // リストモード (Vim 風のキーも使える)
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const last = rows().length - 1;
+  if (listPending !== null) {
+    const pend = listPending;
+    listPending = null;
+    e.preventDefault();
+    if (pend === "g" && e.key === "g") setSelected(listCount() === null ? 0 : Math.min(listCount()! - 1, last));
+    else if (pend === "d" && e.key === "d") deleteSelected();
+    listCountText = "";
+    return;
+  }
+  if (/^[1-9]$/.test(e.key) || (e.key === "0" && listCountText !== "")) {
+    e.preventDefault();
+    listCountText += e.key;
+    return;
+  }
+  if (e.key === "g" || e.key === "d") {
+    e.preventDefault();
+    listPending = e.key;
+    return;
+  }
+  const count = listCount();
+  listCountText = "";
+  const n = count ?? 1;
   switch (e.key) {
     case "ArrowDown":
+    case "j":
       e.preventDefault();
-      if (selected < rows().length - 1) setSelected(selected + 1);
+      setSelected(Math.min(selected + n, last));
       return;
     case "ArrowUp":
+    case "k":
       e.preventDefault();
-      if (selected === 0) focusInput();
-      else setSelected(selected - 1);
+      if (selected - n < 0) focusInput();
+      else setSelected(selected - n);
+      return;
+    case "G":
+      e.preventDefault();
+      setSelected(count === null ? last : Math.min(count - 1, last));
+      return;
+    case "l": {
+      e.preventDefault();
+      const row = rows()[selected];
+      if (row?.kind === "group") openPage(row.group.id);
+      return;
+    }
+    case "i":
+    case "I":
+    case "a":
+    case "A":
+      e.preventDefault();
+      startEdit(e.key === "i" || e.key === "I");
+      return;
+    case "o":
+    case "O":
+      e.preventDefault();
+      focusInput();
+      return;
+    case "x":
+      e.preventDefault();
+      deleteSelected();
       return;
     case " ":
       e.preventDefault();
@@ -736,11 +893,14 @@ input.addEventListener("keydown", (e) => {
       startEdit();
       return;
     default:
-      // 文字キーや Backspace など入力欄を編集するキーは入力欄モードに戻して既定動作に任せる
-      if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key.length === 1 || e.key === "Backspace")) {
-        setSelected(-1);
-      }
+      // 割り当てのない文字キーや Backspace は入力欄に入れない (戻るのは o / ↑ / k)
+      if (e.key.length === 1 || e.key === "Backspace") e.preventDefault();
   }
+});
+
+// IME オンのまま文字を打った場合は keydown を止めきれないので、確定した時点で入力欄モードに戻す
+input.addEventListener("compositionend", (e) => {
+  if (selected >= 0 && !editing && e.data.trim() !== "") setSelected(-1);
 });
 
 // リストモードで IME 経由のスペース (全角含む) が入力欄に挿入されてしまった場合の保険。
@@ -767,11 +927,6 @@ editor.addEventListener("keydown", (e) => {
   if (shouldIgnoreEditorForIme(e)) return;
   if (handleCommonKeys(e)) return;
 
-  if (e.key === "Escape") {
-    e.preventDefault();
-    openPage(null);
-    return;
-  }
   if (e.key === "F2") {
     e.preventDefault();
     startPageRename();
@@ -779,7 +934,19 @@ editor.addEventListener("keydown", (e) => {
   }
   if (isToggleTaskShortcut(e)) {
     e.preventDefault();
-    mapSelectedLines(toggleTaskLine);
+    if (vimMode === "normal") vim.key({ key: " ", ctrlKey: false, metaKey: false, altKey: false });
+    else mapSelectedLines(toggleTaskLine);
+    return;
+  }
+  if (vimMode === "normal") {
+    if (vim.key(e)) e.preventDefault();
+    return;
+  }
+  // 挿入モード: Esc (Ctrl+[) でノーマルモードへ。Vim と同じくカーソルは 1 文字左に戻る
+  if (e.key === "Escape" || (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "[")) {
+    e.preventDefault();
+    const pos = editor.selectionStart;
+    setVimMode("normal", pos > lineStart(editor.value, pos) ? pos - 1 : pos);
     return;
   }
   if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -796,8 +963,22 @@ editor.addEventListener("input", (e) => {
   expandTaskShorthand(e as InputEvent);
 });
 editor.addEventListener("scroll", syncMirrorScroll);
+// ノーマルモードではクリックでもカーソル (ブロック) を動かす。行末より右には置かない
+editor.addEventListener("mouseup", () => {
+  if (vimMode !== "normal" || editor.selectionStart !== editor.selectionEnd) return;
+  const c = normalCursor(editor.value, editor.selectionStart);
+  editor.setSelectionRange(c, c);
+  renderMirror();
+});
+document.addEventListener("selectionchange", () => {
+  if (vimMode === "normal" && page !== null && document.activeElement === editor) renderMirror();
+});
 // 外から貼り付けた Markdown の箇条書きは TODO (チェックボックス) に変換して挿入する
 editor.addEventListener("paste", (e) => {
+  if (vimMode === "normal") {
+    e.preventDefault(); // ノーマルモードでは貼り付けない (p / P を使う)
+    return;
+  }
   const raw = e.clipboardData?.getData("text/plain");
   if (!raw) return;
   const { selectionStart: start, selectionEnd: end, value } = editor;
