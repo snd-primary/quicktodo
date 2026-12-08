@@ -3,6 +3,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import {
   EDITOR_HINT_TEXT,
   EDITOR_NORMAL_HINT_TEXT,
+  EDITOR_VISUAL_HINT_TEXT,
   EDITOR_SAVE_DELAY,
   HELP_SECTIONS,
   HINT_TEXT,
@@ -13,7 +14,7 @@ import {
 } from "./config";
 import { bulletsToTasks, countTasks, listContinuation, parseTaskLine, removeDoneTasks, toggleTaskLine } from "./markdown";
 import { loadData, saveData, type Group, type Todo } from "./store";
-import { INDENT, lineStart, normalCursor, Vim } from "./vim";
+import { INDENT, lineStart, normalCursor, Vim, type VisualKind } from "./vim";
 
 const win = getCurrentWindow();
 
@@ -50,6 +51,10 @@ let groupMode = false;
 let renamingPage = false;
 /** メモの Vim のモード。ノーマルモードの間は textarea を readOnly にして文字が入らないようにする。 */
 let vimMode: "normal" | "insert" = "insert";
+/** ノーマルモード中のビジュアルモード (v / V)。選択範囲は textarea の選択で表す。 */
+let vimVisual: VisualKind | null = null;
+/** ビジュアルモードでブロックカーソルを描く位置 (選択範囲の動く側の端)。 */
+let visualCursor = 0;
 /** 編集欄ごとの IME 判定関数。要素は render のたびに作り直されるので要素に紐づける。 */
 const editImeGuards = new WeakMap<HTMLInputElement, (e: KeyboardEvent) => boolean>();
 
@@ -178,7 +183,14 @@ function renderChrome(): void {
 }
 
 function renderHint(): void {
-  const text = page === null ? HINT_TEXT : vimMode === "normal" ? EDITOR_NORMAL_HINT_TEXT : EDITOR_HINT_TEXT;
+  const text =
+    page === null
+      ? HINT_TEXT
+      : vimMode === "insert"
+        ? EDITOR_HINT_TEXT
+        : vimVisual
+          ? EDITOR_VISUAL_HINT_TEXT
+          : EDITOR_NORMAL_HINT_TEXT;
   hint.textContent = displayKeys(text);
 }
 
@@ -429,7 +441,7 @@ function onEditorInput(): void {
  */
 function renderMirror(): void {
   // ノーマルモードのカーソル (ブロック) もこの層に描く
-  const cursor = vimMode === "normal" ? editor.selectionStart : -1;
+  const cursor = vimMode === "insert" ? -1 : vimVisual ? visualCursor : editor.selectionStart;
   /** value の at 文字目から始まる文字列 s のノード。カーソルがあればその 1 文字を囲む。 */
   const seg = (s: string, at: number): Node[] => {
     if (cursor < at || cursor >= at + s.length) return [document.createTextNode(s)];
@@ -496,16 +508,23 @@ function revealCursor(): void {
  */
 function setVimMode(mode: "normal" | "insert", pos = editor.selectionStart): void {
   vimMode = mode;
+  vimVisual = null;
   vim.reset();
   editor.readOnly = mode === "normal";
   document.body.classList.toggle("vim-normal", mode === "normal");
-  vimModeLabel.textContent = mode === "normal" ? "NORMAL" : "INSERT";
-  vimModeLabel.classList.toggle("insert", mode === "insert");
+  renderVimModeLabel();
   const c = mode === "normal" ? normalCursor(editor.value, pos) : pos;
   editor.setSelectionRange(c, c);
   renderHint();
   renderMirror();
   if (mode === "normal") revealCursor();
+}
+
+function renderVimModeLabel(): void {
+  const label = vimMode === "insert" ? "INSERT" : vimVisual === "char" ? "VISUAL" : vimVisual === "line" ? "V-LINE" : "NORMAL";
+  vimModeLabel.textContent = label;
+  vimModeLabel.classList.toggle("insert", vimMode === "insert");
+  vimModeLabel.classList.toggle("visual", vimMode === "normal" && vimVisual !== null);
 }
 
 /** undo / redo。readOnly の間は効かないので一時的に外す。 */
@@ -529,13 +548,26 @@ const vim = new Vim({
   insert: (pos) => setVimMode("insert", pos),
   undo: () => editorHistory("undo"),
   redo: () => editorHistory("redo"),
-  toggleTask: () => {
-    editor.setSelectionRange(editor.selectionStart, editor.selectionStart);
+  toggleTasks: (start, end) => {
+    editor.setSelectionRange(start, end);
     // 1 行・キャレットのみなら mapSelectedLines が行末からの位置を保つので、カーソルは同じ文字の上に残る
     mapSelectedLines(toggleTaskLine);
     const c = normalCursor(editor.value, editor.selectionStart);
     editor.setSelectionRange(c, c);
     renderMirror();
+  },
+  setVisual: (kind, start, end, cursor) => {
+    const changed = kind !== vimVisual;
+    vimVisual = kind;
+    visualCursor = cursor;
+    // ビジュアルモードの範囲は textarea の選択で表示する。抜けたら選択を畳む
+    editor.setSelectionRange(start, end, kind && cursor < Math.max(start, end - 1) ? "backward" : "forward");
+    if (changed) {
+      renderVimModeLabel();
+      renderHint();
+    }
+    renderMirror();
+    revealCursor();
   },
   leave: () => openPage(null),
 });
@@ -964,9 +996,14 @@ editor.addEventListener("input", (e) => {
   expandTaskShorthand(e as InputEvent);
 });
 editor.addEventListener("scroll", syncMirrorScroll);
-// ノーマルモードではクリックでもカーソル (ブロック) を動かす。行末より右には置かない
+// ノーマルモードではクリックでもカーソル (ブロック) を動かす。行末より右には置かない。
+// ドラッグ・ダブルクリックで範囲を選んだらビジュアルモードにする
 editor.addEventListener("mouseup", () => {
-  if (vimMode !== "normal" || editor.selectionStart !== editor.selectionEnd) return;
+  if (vimMode !== "normal") return;
+  if (editor.selectionStart !== editor.selectionEnd) {
+    vim.selectRange(editor.selectionStart, editor.selectionEnd);
+    return;
+  }
   const c = normalCursor(editor.value, editor.selectionStart);
   editor.setSelectionRange(c, c);
   renderMirror();
@@ -993,6 +1030,7 @@ editor.addEventListener("paste", (e) => {
 });
 // チェックボックスのクリックでチェックを切り替える (キャレットは動かさない)
 editor.addEventListener("mousedown", (e) => {
+  if (e.button === 0) vim.cancelVisual(); // クリックで選び直すので、いったんビジュアルモードを抜ける
   const box = checkboxAt(e.clientX, e.clientY);
   if (!box || e.button !== 0) return;
   e.preventDefault();

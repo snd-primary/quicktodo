@@ -133,6 +133,12 @@ body {
   border-color: var(--accent);
 }
 
+#vim-mode.visual {
+  color: var(--input-bg);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
 #group-mode[hidden] {
   display: none;
 }
