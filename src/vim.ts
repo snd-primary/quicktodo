@@ -16,8 +16,13 @@ export interface VimHost {
   insert(pos: number): void;
   undo(): void;
   redo(): void;
-  /** カーソル行のチェックを切り替える。 */
-  toggleTask(): void;
+  /** [start, end] にかかる各行のチェックを切り替える。 */
+  toggleTasks(start: number, end: number): void;
+  /**
+   * ビジュアルモードの表示を更新する。kind が null ならビジュアルモードを抜けた。
+   * [start, end) が選択範囲、cursor がブロックカーソルを描く位置 (動く側の端)。
+   */
+  setVisual(kind: VisualKind | null, start: number, end: number, cursor: number): void;
   /** 何も入力途中でないときの Esc。 */
   leave(): void;
 }
@@ -25,6 +30,8 @@ export interface VimHost {
 export type KeyInput = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey">;
 
 export const INDENT = "  ";
+
+export type VisualKind = "char" | "line";
 
 type Op = "d" | "c" | "y" | ">" | "<";
 type Motion = { pos: number; linewise?: boolean; inclusive?: boolean };
@@ -181,6 +188,10 @@ export class Vim {
   private register = { text: "", linewise: false };
   /** j / k で保つ列。$ の後は Infinity (行末に付く)。 */
   private wantCol: number | null = null;
+  /** ビジュアルモード (v / V)。anchor は固定側の端、vcur は動く側の端 (= カーソル)。 */
+  private visual: VisualKind | null = null;
+  private anchor = 0;
+  private vcur = 0;
 
   constructor(private host: VimHost) {}
 
@@ -189,13 +200,26 @@ export class Vim {
     return this.count !== "" || this.op !== null || this.pending !== null;
   }
 
-  /** 入力途中のコマンドを捨てる。 */
+  /** 入力途中のコマンドとビジュアルモードを捨てる (モードの切り替え時に呼ぶ)。表示は呼び出し側で戻す。 */
   reset(): void {
-    this.count = "";
-    this.op = null;
-    this.opCount = null;
-    this.pending = null;
+    this.clearPending();
     this.wantCol = null;
+    this.visual = null;
+  }
+
+  /** マウスで選択した範囲 [start, end) を文字単位のビジュアルモードにする。 */
+  selectRange(start: number, end: number): void {
+    if (end <= start) return;
+    this.clearPending();
+    this.visual = "char";
+    this.anchor = start;
+    this.vcur = normalCursor(this.host.text(), prevPos(this.host.text(), end));
+    this.showVisual();
+  }
+
+  /** ビジュアルモードを抜ける (クリックでキャレットを動かしたときなど)。カーソルは動かさない。 */
+  cancelVisual(): void {
+    if (this.visual) this.exitVisual(false);
   }
 
   /** ノーマルモードのキーを処理する。処理した (既定動作を止めるべき) なら true。 */
@@ -205,15 +229,19 @@ export class Vim {
     if (e.ctrlKey) {
       if (k === "[") k = "Escape";
       else if (k === "r") {
+        if (this.visual) return true;
         const n = this.takeCount();
-        this.reset();
+        this.clearPending();
         for (let i = 0; i < n; i++) this.host.redo();
         this.setCursor(this.host.cursor());
         return true;
       } else return false;
     }
     if (k === "Escape") {
-      if (this.busy()) this.reset();
+      if (this.visual) {
+        this.clearPending();
+        this.exitVisual(true);
+      } else if (this.busy()) this.clearPending();
       else this.host.leave();
       return true;
     }
@@ -224,19 +252,26 @@ export class Vim {
       const pend = this.pending;
       this.pending = null;
       if (pend === "r") {
-        if ([...k].length === 1) this.replaceChar(k);
-        this.reset();
+        if ([...k].length !== 1) this.clearPending();
+        else if (this.visual) this.visualReplaceChar(k);
+        else this.replaceChar(k);
+        this.clearPending();
       } else if (pend === "i" || pend === "a") {
         const r = k === "w" || k === "W" ? this.textObject(pend, k === "W") : null;
         const op = this.op;
-        this.reset();
-        if (r && op) this.apply(op, r, this.host.cursor());
+        this.clearPending();
+        if (r && this.visual) {
+          // ビジュアルモードでは選択をテキストオブジェクトに合わせる
+          this.anchor = r.start;
+          this.vcur = prevPos(this.host.text(), r.end);
+          this.showVisual();
+        } else if (r && op) this.apply(op, r, this.cur());
       } else if (pend === "g") {
         if (k === "g") this.runMotion("gg");
-        else this.reset();
+        else this.clearPending();
       } else if ([...k].length === 1) {
         this.runMotion(pend + k); // f / F / t / T + 文字
-      } else this.reset();
+      } else this.clearPending();
       return true;
     }
 
@@ -250,12 +285,17 @@ export class Vim {
       return true;
     }
 
+    if (this.visual) {
+      if (!this.visualKey(k)) this.runMotion(k);
+      return true;
+    }
+
     if (this.op) {
       if (k === this.op) {
         // dd / cc / yy / >> / <<: カウント分の行
         const op = this.op;
         const n = (this.opCount ?? 1) * this.takeCount();
-        this.reset();
+        this.clearPending();
         this.apply(op, this.lines(n), this.host.cursor());
       } else if (k === "i" || k === "a") {
         this.pending = k;
@@ -277,6 +317,18 @@ export class Vim {
 
   // ---- internals -------------------------------------------------------------
 
+  private clearPending(): void {
+    this.count = "";
+    this.op = null;
+    this.opCount = null;
+    this.pending = null;
+  }
+
+  /** カーソル位置。ビジュアルモードでは動く側の端。 */
+  private cur(): number {
+    return this.visual ? this.vcur : this.host.cursor();
+  }
+
   private takeCount(): number {
     const n = this.count === "" ? 1 : Number(this.count);
     this.count = "";
@@ -284,7 +336,166 @@ export class Vim {
   }
 
   private setCursor(pos: number): void {
-    this.host.setCursor(normalCursor(this.host.text(), pos));
+    const c = normalCursor(this.host.text(), pos);
+    if (this.visual) {
+      this.vcur = c;
+      this.showVisual();
+    } else {
+      this.host.setCursor(c);
+    }
+  }
+
+  // ---- visual mode -------------------------------------------------------------
+
+  /** 選択範囲。文字単位なら両端の文字を含み、行単位なら両端の行全体 (最後の改行は含まない)。 */
+  private visualRange(): Range {
+    const v = this.host.text();
+    const a = Math.min(this.anchor, this.vcur);
+    const b = Math.max(this.anchor, this.vcur);
+    if (this.visual === "line") return { start: lineStart(v, a), end: lineEnd(v, b), linewise: true };
+    return { start: a, end: b < v.length ? nextPos(v, b) : b, linewise: false };
+  }
+
+  private showVisual(): void {
+    const r = this.visualRange();
+    this.host.setVisual(this.visual, r.start, r.end, this.vcur);
+  }
+
+  private enterVisual(kind: VisualKind): void {
+    this.count = "";
+    this.visual = kind;
+    this.anchor = this.vcur = this.host.cursor();
+    this.showVisual();
+  }
+
+  /** ビジュアルモードを抜ける。moveCursor ならカーソルを動く側の端に置く。 */
+  private exitVisual(moveCursor: boolean): void {
+    const c = this.vcur;
+    this.visual = null;
+    this.host.setVisual(null, c, c, c);
+    if (moveCursor) this.setCursor(c);
+  }
+
+  /** 選択範囲を取り出してビジュアルモードを抜ける。linewise なら行単位に広げる。 */
+  private takeVisual(linewise = false): Range {
+    const v = this.host.text();
+    const r = this.visualRange();
+    this.exitVisual(false);
+    this.count = "";
+    if (!linewise || r.linewise) return r;
+    return { start: lineStart(v, r.start), end: lineEnd(v, Math.max(r.start, r.end - 1)), linewise: true };
+  }
+
+  /** ビジュアルモードのコマンド。該当しなければ false (モーションとして扱う)。 */
+  private visualKey(k: string): boolean {
+    switch (k) {
+      case "v":
+      case "V": {
+        const kind = k === "v" ? "char" : "line";
+        this.count = "";
+        if (kind === this.visual) this.exitVisual(true);
+        else {
+          this.visual = kind;
+          this.showVisual();
+        }
+        return true;
+      }
+      case "o":
+        this.count = "";
+        [this.anchor, this.vcur] = [this.vcur, this.anchor];
+        this.showVisual();
+        return true;
+      case "i":
+      case "a":
+      case "r":
+        this.pending = k;
+        return true;
+      case "d":
+      case "x":
+      case "y":
+      case "c":
+      case "s": {
+        const op = k === "x" ? "d" : k === "s" ? "c" : k;
+        const r = this.takeVisual();
+        this.apply(op as Op, r, r.start);
+        return true;
+      }
+      case "D":
+      case "X":
+      case "Y":
+      case "C":
+      case "S":
+      case "R": {
+        const op = k === "D" || k === "X" ? "d" : k === "Y" ? "y" : "c";
+        const r = this.takeVisual(true);
+        this.apply(op, r, r.start);
+        return true;
+      }
+      case ">":
+      case "<": {
+        const r = this.takeVisual(true);
+        this.apply(k, r, r.start);
+        return true;
+      }
+      case "J": {
+        const v = this.host.text();
+        const r = this.takeVisual(true);
+        const lines = v.slice(r.start, r.end).split("\n").length;
+        this.host.setCursor(r.start);
+        this.join(Math.max(2, lines));
+        return true;
+      }
+      case "~":
+      case "u":
+      case "U": {
+        const v = this.host.text();
+        const r = this.takeVisual();
+        const text = v.slice(r.start, r.end);
+        const next = k === "u" ? text.toLowerCase() : k === "U" ? text.toUpperCase() : swapCase(text);
+        if (next !== text) this.host.replace(r.start, r.end, next);
+        this.setCursor(r.start);
+        return true;
+      }
+      case "p":
+      case "P":
+        this.visualPaste(k === "p");
+        return true;
+      case " ": {
+        const r = this.takeVisual(true);
+        this.host.toggleTasks(r.start, r.end);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 選択範囲をレジスタの内容で置き換える。p なら消した内容をレジスタに入れる (P は入れない)。 */
+  private visualPaste(keepDeleted: boolean): void {
+    const reg = this.register;
+    const v = this.host.text();
+    const r = this.takeVisual();
+    if (!reg.text) return;
+    const deleted = v.slice(r.start, r.end);
+    let text: string;
+    if (reg.linewise) {
+      const body = reg.text.slice(0, -1);
+      text = r.linewise ? body : `\n${body}\n`;
+    } else {
+      text = reg.text;
+    }
+    this.host.replace(r.start, r.end, text);
+    if (keepDeleted) this.register = { text: r.linewise ? deleted + "\n" : deleted, linewise: r.linewise };
+    const nv = this.host.text();
+    this.setCursor(reg.linewise ? firstNonBlank(nv, r.start + (r.linewise ? 0 : 1)) : r.start + text.length - 1);
+  }
+
+  /** 選択範囲の文字 (改行以外) をすべて ch にする。 */
+  private visualReplaceChar(ch: string): void {
+    const v = this.host.text();
+    const r = this.takeVisual();
+    const next = [...v.slice(r.start, r.end)].map((c) => (c === "\n" ? c : ch)).join("");
+    this.host.replace(r.start, r.end, next);
+    this.setCursor(r.start);
   }
 
   /** カーソル行から n 行分の行単位の範囲。 */
@@ -328,6 +539,12 @@ export class Vim {
       case "r":
         this.pending = "r";
         return true;
+      case "v":
+        this.enterVisual("char");
+        return true;
+      case "V":
+        this.enterVisual("line");
+        return true;
       case "J":
         this.join(this.takeCount());
         return true;
@@ -363,7 +580,7 @@ export class Vim {
       }
       case " ":
         this.count = "";
-        this.host.toggleTask();
+        this.host.toggleTasks(p, p);
         return true;
     }
     return false;
@@ -387,7 +604,7 @@ export class Vim {
     this.pending = null;
 
     const v = this.host.text();
-    const p = this.host.cursor();
+    const p = this.cur();
     // cw は ce と同じ (単語の後ろの空白を残す)
     if (op === "c" && (seq === "w" || seq === "W") && cls(v[p]) !== 0) seq = seq === "w" ? "e" : "E";
 
@@ -410,7 +627,7 @@ export class Vim {
 
   private motion(seq: string, n: number, hasCount: boolean, forOp: boolean): Motion | null {
     const v = this.host.text();
-    const p = this.host.cursor();
+    const p = this.cur();
     const ls = lineStart(v, p);
     const le = lineEnd(v, p);
     switch (seq) {
@@ -491,7 +708,7 @@ export class Vim {
 
   private vertical(d: number): Motion | null {
     const v = this.host.text();
-    const p = this.host.cursor();
+    const p = this.cur();
     const line = lineIndexAt(v, p);
     const target = Math.max(0, Math.min(line + d, lineCount(v) - 1));
     if (target === line) return null;
@@ -504,7 +721,7 @@ export class Vim {
   /** 行内で文字を探す (f F t T)。repeat は ; , での繰り返し (t / T で直前の文字に留まらない)。 */
   private find(kind: Find["kind"], ch: string, n: number, repeat: boolean): Motion | null {
     const v = this.host.text();
-    const p = this.host.cursor();
+    const p = this.cur();
     const ls = lineStart(v, p);
     const le = lineEnd(v, p);
     const forward = kind === "f" || kind === "t";
@@ -523,7 +740,7 @@ export class Vim {
   /** iw / aw (iW / aW)。 */
   private textObject(kind: string, big: boolean): Range | null {
     const v = this.host.text();
-    const p = this.host.cursor();
+    const p = this.cur();
     const ls = lineStart(v, p);
     const le = lineEnd(v, p);
     if (ls === le) return null;

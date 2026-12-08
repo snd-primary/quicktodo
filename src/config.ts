@@ -112,6 +112,23 @@ export const HELP_SECTIONS: { title: string; rows: [keys: string, action: string
       [">> <<", "字下げ / 字下げ解除"],
       ["u Ctrl+r", "元に戻す / やり直し"],
       ["Space", "現在行のチェックを切り替え"],
+      ["v V", "ビジュアルモード (文字単位 / 行単位) で範囲を選ぶ"],
+    ],
+  },
+  {
+    title: "メモ (ビジュアルモード)",
+    rows: [
+      ["移動キー", "選択範囲を広げる / 狭める (h j k l w b e $ gg G f など)"],
+      ["iw aw", "選択を単語に合わせる"],
+      ["o", "選択範囲の反対側の端に移る"],
+      ["d x y c s", "削除 / 削除 / コピー / 変更 / 変更"],
+      ["D X Y C S R", "選択した行ごと削除 / 削除 / コピー / 変更 / 変更 / 変更"],
+      ["> < J", "字下げ / 字下げ解除 / 行を連結"],
+      ["~ u U", "大文字小文字を反転 / 小文字 / 大文字"],
+      ["r p P", "全文字を置換 / 貼り付けて置き換え (P は消した内容をレジスタに残さない)"],
+      ["Space", "選択した行のチェックを切り替え"],
+      ["Esc v V", "ビジュアルモードを抜ける (v と V は互いに切り替え)"],
+      ["ドラッグ", "ノーマルモードでマウスで選んでもビジュアルモードになる"],
     ],
   },
   {
@@ -130,4 +147,7 @@ export const HINT_TEXT = "Enter 追加・開く  #名前 グループ  ↑↓/jk
 export const EDITOR_HINT_TEXT = "- Space で TODO  ⌘Enter でチェック  Tab 字下げ  Esc ノーマルモード";
 
 /** グループ (メモ) のノーマルモード中に最下部に表示するヒント。 */
-export const EDITOR_NORMAL_HINT_TEXT = "i/a/o 入力  hjkl 移動  dd 行削除  u 戻す  Space チェック  Esc 戻る";
+export const EDITOR_NORMAL_HINT_TEXT = "i/a/o 入力  hjkl 移動  v/V 選択  dd 行削除  u 戻す  Space チェック  Esc 戻る";
+
+/** グループ (メモ) のビジュアルモード中に最下部に表示するヒント。 */
+export const EDITOR_VISUAL_HINT_TEXT = "移動キーで範囲を選ぶ  d 削除  y コピー  c 変更  > < 字下げ  Space チェック  Esc 抜ける";
