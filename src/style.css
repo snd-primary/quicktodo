@@ -115,6 +115,24 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+#vim-mode {
+  flex: none;
+  padding: 0 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 16px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+#vim-mode.insert {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 #group-mode[hidden] {
   display: none;
 }
@@ -179,6 +197,46 @@ body {
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
+}
+
+/* ノーマルモードではキャレットの代わりに #editor-mirror の .vim-cursor をブロックで描く */
+body.vim-normal #editor {
+  caret-color: transparent;
+}
+
+.vim-cursor {
+  color: var(--input-bg);
+  background: var(--fg);
+  border-radius: 1px;
+}
+
+/* 空行・行末のカーソルは幅を取らない文字に重ねて描き、折り返し位置を変えない */
+.vim-cursor.eol {
+  position: relative;
+  background: none;
+}
+
+.vim-cursor.eol::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1ch;
+  background: var(--fg);
+  border-radius: 1px;
+}
+
+/* フォーカスが無いときは枠だけにする */
+#editor-wrap:not(:focus-within) .vim-cursor:not(.eol) {
+  color: inherit;
+  background: none;
+  outline: 1px solid var(--muted);
+}
+
+#editor-wrap:not(:focus-within) .vim-cursor.eol::after {
+  background: none;
+  outline: 1px solid var(--muted);
 }
 
 /* チェックボックスの上ではクリックで切り替えられることを示す */
